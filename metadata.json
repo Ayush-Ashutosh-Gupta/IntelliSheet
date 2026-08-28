@@ -1,0 +1,6 @@
+{
+  "name": "IntelliSheet",
+  "description": "AI-powered study assistant for high school and competitive exams (JEE, NEET, CBSE). Features include AI notes, test generation, practice sessions, and more.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
