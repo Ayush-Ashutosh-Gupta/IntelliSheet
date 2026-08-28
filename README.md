@@ -1,4 +1,4 @@
-\# IntelliSheet
+# IntelliSheet
 
 
 
@@ -6,27 +6,27 @@ IntelliSheet is an AI-assisted study platform designed to help students generate
 
 
 
-\## Features
+## Features
 
 
 
-\- AI-generated structured notes
+- AI-generated structured notes
 
-\- Practice sessions with instant feedback
+- Practice sessions with instant feedback
 
-\- Mock test generation
+- Mock test generation
 
-\- Formula sheets and chapter summaries
+- Formula sheets and chapter summaries
 
-\- Interactive playgrounds
+- Interactive playgrounds
 
-\- History and saved material
+- History and saved material
 
-\- Clean study-focused interface
+- Clean study-focused interface
 
 
 
-\## Purpose
+## Purpose
 
 
 
