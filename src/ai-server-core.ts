@@ -161,10 +161,21 @@ export async function tryPool(
   return { ok: false, status: lastStatus || 429, detail: lastDetail, triedKeys };
 }
 
+// Read numbered server keys in order (1 to 5) plus the joined list key.
+// Blank or missing entries are skipped. Order is kept.
+export function numberedKeys(env: Record<string, string | undefined>, prefix: string): string[] {
+  const out: string[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const v = (env[`${prefix}_${i}`] || '').trim();
+    if (v) out.push(v);
+  }
+  return out;
+}
+
 // Read both server pools from the environment. Empty means that step is off.
 export function poolsFromEnv(env: Record<string, string | undefined>): KeyPool[] {
   const pools: KeyPool[] = [];
-  const liteKeys = parseKeys(env.LITEROUTER_KEYS);
+  const liteKeys = [...numberedKeys(env, 'LiteRouter'), ...parseKeys(env.LITEROUTER_KEYS)].slice(0, 5);
   if (liteKeys.length > 0) {
     pools.push(makePool(
       'step2',

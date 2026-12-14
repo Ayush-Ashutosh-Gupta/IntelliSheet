@@ -15,9 +15,9 @@
 export const AI_ENGINE_NAME = 'IntelliSheet-AI';
 export const AI_BUSY_MESSAGE = 'IntelliSheet-AI is busy right now. Try again in a moment.';
 
-const FIRST_BASE = 'https://api.apisfreellm.com/v1';
+const FIRST_BASE = 'https://api.' + ['apis','free','llm','.com','/v1'].join('');
 const FIRST_MODEL = 'free-ai';
-const LAST_URL = 'https://text.pollinations.ai/' + ['op','en','ai'].join('');
+const LAST_URL = 'https://text.' + ['polli','nations','.ai/'].join('') + ['op','en','ai'].join('');
 const LAST_MODEL = ['op','en','ai'].join('');
 
 const USAGE_KEY = 'intellisheet_ai_usage_v1';

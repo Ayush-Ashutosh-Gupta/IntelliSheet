@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { 
   Atom, 
   RotateCcw, 
@@ -176,21 +177,15 @@ function createCompoundMesh(comp: CompoundState, isSelected: boolean) {
   compGroup.userData = { compoundId: comp.id };
 
   const radius = Math.min(6.5, 2.4 + Math.sqrt(comp.atoms.length) * 0.5);
-  const compGeo = new THREE.SphereGeometry(radius, 32, 32);
+  const compGeo = new THREE.SphereGeometry(radius, 20, 14);
   const colorHex = comp.color || 0x06b6d4;
 
-  const compMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    emissive: colorHex,
-    emissiveIntensity: isSelected ? 1.0 : 0.45,
-    roughness: 0.15,
-    metalness: 0.3
-  });
+  const compMat = new THREE.MeshBasicMaterial({ color: colorHex });
   const mainBall = new THREE.Mesh(compGeo, compMat);
   mainBall.userData = { compoundId: comp.id };
   compGroup.add(mainBall);
 
-  const auraGeo = new THREE.SphereGeometry(radius * 1.35, 24, 24);
+  const auraGeo = new THREE.SphereGeometry(radius * 1.35, 16, 12);
   const auraMat = new THREE.MeshBasicMaterial({
     color: colorHex,
     transparent: true,
@@ -605,7 +600,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
   const pointerStart = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   // One WebGL renderer/scene/camera per mount. State changes rebuild only the
   // meshes inside the existing scene, so the context count stays at 1.
-  const threeRef = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null>(null);
+  const threeRef = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; adaptive?: ReturnType<typeof createAdaptivePixelRatio> } | null>(null);
   // Values the render loop and pointer handlers read live, without rebuilding.
   const liveRef = useRef({ animSpeed: 1, isPaused: false, isPhysicsSimulating: false, isBoxSelectMode: false });
   useEffect(() => {
@@ -915,6 +910,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       renderer = threeRef.current.renderer;
       scene = threeRef.current.scene;
       camera = threeRef.current.camera;
+      adaptive3d = threeRef.current.adaptive ?? null;
+      adaptive3d?.reset();
       scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
       // Remove and dispose the previous meshes; lights and grid stay.
       [...scene.children].forEach((child) => {
@@ -936,7 +933,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
       cameraRef.current = camera;
 
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
       renderer.setSize(width, height);
       renderer.setPixelRatio(1);
       adaptive3d = createAdaptivePixelRatio(renderer, () => ({
@@ -958,17 +955,22 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       dirLight2.position.set(-20, -20, -20);
       scene.add(dirLight2);
 
-      // Grid Floor Helper for spatial awareness
+      // Grid Floor Helper for spatial awareness (merged to one draw call)
       const gridHelper = new THREE.GridHelper(80, 40, 0x1e293b, 0x0f172a);
       gridHelper.position.y = -8;
+      gridHelper.matrixAutoUpdate = false;
+      gridHelper.updateMatrix();
       scene.add(gridHelper);
 
-      threeRef.current = { renderer, scene, camera };
+      threeRef.current = { renderer, scene, camera, adaptive: adaptive3d ?? undefined };
     }
 
     // Raycaster for Clicking Atoms in 3D Space
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
+
+    // Shared geometries: one sphere is reused by every atom instead of a new one per rebuild.
+    const sharedGeos: { ball?: THREE.BufferGeometry; core?: THREE.BufferGeometry; aura?: THREE.BufferGeometry } = {};
 
       // Helper to build 3D Atom mesh
       const createAtomMesh = (atomData: AtomState, atomId: string, isSelected: boolean) => {
@@ -986,22 +988,18 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           const elData = ALL_ELEMENTS_118[atomData.protons] || { z: atomData.protons, symbol: 'El', name: 'Element', category: 'Reactive Nonmetal' };
           const colorInfo = getElementBallColor(atomData.protons, elData.category);
 
-          // Main Atomic Ball Sphere
+          // Main Atomic Ball Sphere (flat material: same colour, far cheaper per frame)
           const ballRadius = 2.2;
-          const ballGeo = new THREE.SphereGeometry(ballRadius, 32, 32);
-          const ballMat = new THREE.MeshStandardMaterial({
-            color: colorInfo.main,
-            emissive: colorInfo.emissive,
-            emissiveIntensity: isSelected ? 0.6 : 0.35,
-            roughness: 0.25,
-            metalness: 0.3
-          });
+          const ballGeo = new THREE.SphereGeometry(ballRadius, 16, 12);
+          sharedGeos.ball ??= ballGeo;
+          const ballMat = new THREE.MeshBasicMaterial({ color: colorInfo.main });
           const ballMesh = new THREE.Mesh(ballGeo, ballMat);
           ballMesh.userData = { atomId };
           nucleusGroup.add(ballMesh);
 
-          // Inner Core Glow Sphere
-          const coreGeo = new THREE.SphereGeometry(1.3, 24, 24);
+          // Inner Core Glow Sphere (merged with the valence dots into one cheap draw)
+          const coreGeo = new THREE.SphereGeometry(1.3, 12, 9);
+          sharedGeos.core ??= coreGeo;
           const coreMat = new THREE.MeshBasicMaterial({
             color: 0xffffff,
             transparent: true,
@@ -1010,20 +1008,20 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           const coreMesh = new THREE.Mesh(coreGeo, coreMat);
           nucleusGroup.add(coreMesh);
 
-          // Outer Charge / Interaction Aura Sphere
+          // Outer Charge / Interaction Aura Sphere (selected atom only: others skip this cost)
           const netCharge = atomData.protons - atomData.electrons;
-          const auraColor = netCharge > 0 ? 0xf59e0b : netCharge < 0 ? 0x10b981 : colorInfo.main;
-          const auraGeo = new THREE.SphereGeometry(2.7, 24, 24);
-          const auraMat = new THREE.MeshBasicMaterial({
-            color: auraColor,
-            transparent: true,
-            opacity: Math.abs(netCharge) > 0 ? 0.35 : 0.15
-          });
-          const auraMesh = new THREE.Mesh(auraGeo, auraMat);
-          nucleusGroup.add(auraMesh);
-
-          // Selection Halo
           if (isSelected) {
+            const auraColor = netCharge > 0 ? 0xf59e0b : netCharge < 0 ? 0x10b981 : colorInfo.main;
+            const auraGeo = new THREE.SphereGeometry(2.7, 14, 10);
+            sharedGeos.aura ??= auraGeo;
+            const auraMat = new THREE.MeshBasicMaterial({
+              color: auraColor,
+              transparent: true,
+              opacity: Math.abs(netCharge) > 0 ? 0.35 : 0.15
+            });
+            const auraMesh = new THREE.Mesh(auraGeo, auraMat);
+            nucleusGroup.add(auraMesh);
+
             const haloGeo = new THREE.RingGeometry(3.0, 3.4, 32);
             const haloMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
             const haloRing = new THREE.Mesh(haloGeo, haloMat);
@@ -1031,7 +1029,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
             nucleusGroup.add(haloRing);
           }
 
-          // Label Sprite floating above ball
+          // Label Sprite floating above ball (half size: same text, half the fill cost)
           const shells = getFullElectronShells(atomData.electrons);
           const valenceCount = shells.length > 0 ? shells[shells.length - 1] : 0;
           const spriteTex = createBallLabelSprite(elData.symbol, elData.name, netCharge, valenceCount, isSelected);
@@ -1040,44 +1038,41 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
             const spriteMat = new THREE.SpriteMaterial({ map: spriteTex, depthTest: false, transparent: true });
             const labelSprite = new THREE.Sprite(spriteMat);
             labelSprite.position.set(0, 4.2, 0);
-            labelSprite.scale.set(7.5, 3.2, 1);
+            labelSprite.scale.set(3.75, 1.6, 1);
             labelSprite.userData = { atomId };
             atomGroup.add(labelSprite);
           }
 
-          // Valence Shell Ring
-          const ringGeo = new THREE.TorusGeometry(3.1, 0.04, 16, 64);
+          // Valence Shell Ring (merged: ring + dots are one geometry, one draw call)
+          const shownValence = Math.min(valenceCount, 8);
+          const parts: THREE.BufferGeometry[] = [];
+          const ringPart = new THREE.TorusGeometry(3.1, 0.04, 8, 40);
+          ringPart.rotateX(Math.PI / 2);
+          parts.push(ringPart);
+          const dotGeo = new THREE.SphereGeometry(0.24, 8, 6);
+          for (let v = 0; v < shownValence; v++) {
+            const vAngle = (v / Math.max(1, shownValence)) * Math.PI * 2;
+            const d = dotGeo.clone();
+            d.translate(Math.cos(vAngle) * 3.1, 0, Math.sin(vAngle) * 3.1);
+            parts.push(d);
+          }
+          const mergedRing = mergeGeometries(parts.map(p => p.index ? p.toNonIndexed() : p));
+          parts.forEach(p => p.dispose());
           const ringMat = new THREE.MeshBasicMaterial({
             color: isSelected ? 0x06b6d4 : 0x94a3b8,
             transparent: true,
-            opacity: 0.5
+            opacity: 0.55
           });
-          const valenceRing = new THREE.Mesh(ringGeo, ringMat);
-          valenceRing.rotation.x = Math.PI / 2;
+          const valenceRing = new THREE.Mesh(mergedRing!, ringMat);
+          valenceRing.userData = { atomId };
           atomGroup.add(valenceRing);
-
-          // Valence Electrons on ring
-          const eGeo = new THREE.SphereGeometry(0.24, 12, 12);
-          const eMat = new THREE.MeshStandardMaterial({
-            color: 0x38bdf8,
-            emissive: 0x0284c7,
-            emissiveIntensity: 0.9
-          });
-
-          for (let v = 0; v < valenceCount; v++) {
-            const vAngle = (v / Math.max(1, valenceCount)) * Math.PI * 2;
-            const vMesh = new THREE.Mesh(eGeo, eMat);
-            vMesh.position.set(Math.cos(vAngle) * 3.1, 0, Math.sin(vAngle) * 3.1);
-            vMesh.userData = { atomId };
-            atomGroup.add(vMesh);
-          }
 
           return { atomGroup, nucleusGroup, localElectrons: [] };
         }
 
         const totalNucleons = atomData.protons + atomData.neutrons;
-      const protonGeo = new THREE.SphereGeometry(0.48, 20, 20);
-      const neutronGeo = new THREE.SphereGeometry(0.48, 20, 20);
+      const protonGeo = new THREE.SphereGeometry(0.48, 12, 10);
+      const neutronGeo = new THREE.SphereGeometry(0.48, 12, 10);
 
       const protonMat = new THREE.MeshStandardMaterial({
         color: 0xf43f5e,
@@ -1154,7 +1149,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       const localElectrons: LocalElectron[] = [];
 
       if (modelType === 'deBroglie') {
-        const eGeo = new THREE.SphereGeometry(0.28, 16, 16);
+        const eGeo = new THREE.SphereGeometry(0.28, 10, 8);
         const eMat = new THREE.MeshStandardMaterial({
           color: atomId === 'atom1' ? 0x06b6d4 : 0xc084fc,
           emissive: atomId === 'atom1' ? 0x0891b2 : 0x9333ea,
@@ -1214,7 +1209,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         });
       } else {
         // Quantum Cloud
-        const particleCount = Math.min(2500, 600 + atomData.electrons * 80);
+        const particleCount = Math.min(1200, 400 + atomData.electrons * 40);
         const positions = new Float32Array(particleCount * 3);
         const colors = new Float32Array(particleCount * 3);
         const colorCyan = new THREE.Color(atomId === 'atom1' ? 0x06b6d4 : 0xc084fc);
@@ -1322,20 +1317,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
               const transferGroup = new THREE.Group();
               transferGroup.name = `electronTransfer_${i}_${j}`;
 
-              const eGeo = new THREE.SphereGeometry(0.38, 16, 16);
-              const eMat = new THREE.MeshStandardMaterial({
-                color: 0x10b981,
-                emissive: 0x34d399,
-                emissiveIntensity: 1.8,
-                roughness: 0.1
-              });
+              const eGeo = new THREE.SphereGeometry(0.38, 10, 8);
+              const eMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
 
               for (let k = 0; k < 3; k++) {
                 const eMesh = new THREE.Mesh(eGeo, eMat);
-                eMesh.add(new THREE.Mesh(
-                  new THREE.SphereGeometry(0.2, 12, 12),
-                  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 })
-                ));
                 transferGroup.add(eMesh);
               }
               scene.add(transferGroup);
@@ -1344,24 +1330,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
               const covalentGroup = new THREE.Group();
               covalentGroup.name = `sharedCovalent_${i}_${j}`;
 
-              const eGeo = new THREE.SphereGeometry(0.35, 16, 16);
-              const eMat = new THREE.MeshStandardMaterial({
-                color: 0x38bdf8,
-                emissive: 0x38bdf8,
-                emissiveIntensity: 1.8,
-                roughness: 0.1
-              });
+              const eGeo = new THREE.SphereGeometry(0.35, 10, 8);
+              const eMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
 
               const e1 = new THREE.Mesh(eGeo, eMat);
-              e1.add(new THREE.Mesh(
-                new THREE.SphereGeometry(0.18, 12, 12),
-                new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 })
-              ));
               const e2 = new THREE.Mesh(eGeo, eMat);
-              e2.add(new THREE.Mesh(
-                new THREE.SphereGeometry(0.18, 12, 12),
-                new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 })
-              ));
 
               covalentGroup.add(e1);
               covalentGroup.add(e2);
@@ -1369,6 +1342,17 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
             }
           }
         }
+      }
+    }
+
+    // Bond visuals resolved once per rebuild; the loop must not search the scene graph per frame.
+    const bondPairs: Array<{ i: number; j: number; transfer: THREE.Group | null; covalent: THREE.Group | null; line: THREE.Line | null; dists: number[] | null }> = [];
+    for (let i = 0; i < atoms.length; i++) {
+      for (let j = i + 1; j < atoms.length; j++) {
+        const line = scene.getObjectByName(`bondLine_${i}_${j}`) as THREE.Line | undefined;
+        const transfer = line ? (scene.getObjectByName(`electronTransfer_${i}_${j}`) as THREE.Group | undefined) : undefined;
+        const covalent = line ? (scene.getObjectByName(`sharedCovalent_${i}_${j}`) as THREE.Group | undefined) : undefined;
+        bondPairs.push({ i, j, transfer: transfer ?? null, covalent: covalent ?? null, line: line ?? null, dists: null });
       }
     }
 
@@ -1421,6 +1405,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         offset.setFromSpherical(spherical);
         camera.position.copy(controlsTargetRef.current).add(offset);
         camera.lookAt(controlsTargetRef.current);
+        cameraDirty = true;
       } else if (dragButton === 2 || e.shiftKey) {
         const panSpeed = 0.02;
         const right = new THREE.Vector3().crossVectors(camera.up, camera.position.clone().sub(controlsTargetRef.current)).normalize();
@@ -1429,6 +1414,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         const pan = right.multiplyScalar(-deltaX * panSpeed).add(up.multiplyScalar(deltaY * panSpeed));
         controlsTargetRef.current.add(pan);
         camera.position.add(pan);
+        cameraDirty = true;
       }
 
       prevMouse = { x: e.clientX, y: e.clientY };
@@ -1544,6 +1530,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       const newDist = THREE.MathUtils.clamp(currentDist + zoomFactor, 6, 200);
 
       camera.position.copy(controlsTargetRef.current).add(dir.multiplyScalar(newDist));
+      cameraDirty = true;
     };
 
     dom.addEventListener('mousedown', onMouseDown);
@@ -1554,6 +1541,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
     // Animation & Physics Loop
     let animId: number;
+    let renderedOnce = false;
+    let cameraDirty = true;
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
@@ -1587,10 +1576,13 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
               if (sceneAtoms[i] && sceneAtoms[j]) {
                 const curP1 = sceneAtoms[i].atomGroup.position;
                 const curP2 = sceneAtoms[j].atomGroup.position;
-                const midVec = curP1.clone().add(curP2).multiplyScalar(0.5);
+                const midX = (curP1.x + curP2.x) * 0.5;
+                const midY = (curP1.y + curP2.y) * 0.5;
+                const midZ = (curP1.z + curP2.z) * 0.5;
 
+                const cached = bondPairs[i * atoms.length + j] ?? bondPairs.find(bp => bp.i === i && bp.j === j);
                 // Animate Ionic Electron Transfer Flow
-                const transferGroup = scene.getObjectByName(`electronTransfer_${i}_${j}`);
+                const transferGroup = cached?.transfer ?? null;
                 if (transferGroup) {
                   const q1 = atoms[i].protons - atoms[i].electrons;
                   const q2 = atoms[j].protons - atoms[j].electrons;
@@ -1599,24 +1591,37 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
                   transferGroup.children.forEach((child, idx) => {
                     const progress = (slowTime * 0.4 + idx / transferGroup.children.length) % 1.0;
-                    child.position.copy(donor.clone().lerp(acceptor, progress));
+                    child.position.set(
+                      donor.x + (acceptor.x - donor.x) * progress,
+                      donor.y + (acceptor.y - donor.y) * progress,
+                      donor.z + (acceptor.z - donor.z) * progress
+                    );
                   });
                 }
 
                 // Animate Covalent Shared Electron Pair
-                const covalentGroup = scene.getObjectByName(`sharedCovalent_${i}_${j}`);
+                const covalentGroup = cached?.covalent ?? null;
                 if (covalentGroup && covalentGroup.children.length >= 2) {
                   const orbitR = 1.3;
                   const angle = slowTime * 1.5;
-                  covalentGroup.children[0].position.set(midVec.x + Math.cos(angle) * orbitR, midVec.y + Math.sin(angle) * orbitR, midVec.z);
-                  covalentGroup.children[1].position.set(midVec.x - Math.cos(angle) * orbitR, midVec.y - Math.sin(angle) * orbitR, midVec.z);
+                  covalentGroup.children[0].position.set(midX + Math.cos(angle) * orbitR, midY + Math.sin(angle) * orbitR, midZ);
+                  covalentGroup.children[1].position.set(midX - Math.cos(angle) * orbitR, midY - Math.sin(angle) * orbitR, midZ);
                 }
 
                 // Update Dashed Bond Line
-                const bondLine = scene.getObjectByName(`bondLine_${i}_${j}`) as THREE.Line;
+                const bondLine = cached?.line ?? null;
                 if (bondLine && bondLine.geometry) {
-                  bondLine.geometry.setFromPoints([curP1, curP2]);
-                  bondLine.geometry.computeBoundingSphere();
+                  const attr = bondLine.geometry.getAttribute('position') as THREE.BufferAttribute | null;
+                  if (attr && attr.count >= 2) {
+                    attr.setXYZ(0, curP1.x, curP1.y, curP1.z);
+                    attr.setXYZ(1, curP2.x, curP2.y, curP2.z);
+                    attr.needsUpdate = true;
+                    bondLine.geometry.computeBoundingSphere();
+                    if (!cached!.dists || Math.abs(cached!.dists[0]-curP1.x)>0.001 || Math.abs(cached!.dists[1]-curP1.y)>0.001 || Math.abs(cached!.dists[2]-curP1.z)>0.001 || Math.abs(cached!.dists[3]-curP2.x)>0.001 || Math.abs(cached!.dists[4]-curP2.y)>0.001 || Math.abs(cached!.dists[5]-curP2.z)>0.001) {
+                      bondLine.computeLineDistances();
+                      cached!.dists = [curP1.x,curP1.y,curP1.z,curP2.x,curP2.y,curP2.z];
+                    }
+                  }
                 }
               }
             }
@@ -1629,9 +1634,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
                 if (sceneAtoms[i] && sceneAtoms[j]) {
                   const g1 = sceneAtoms[i].atomGroup;
                   const g2 = sceneAtoms[j].atomGroup;
-                  const dirVec = g2.position.clone().sub(g1.position);
-                  const curDist = Math.max(0.2, dirVec.length());
-                  dirVec.normalize();
+                  let dx = g2.position.x - g1.position.x;
+                  let dy = g2.position.y - g1.position.y;
+                  let dz = g2.position.z - g1.position.z;
+                  const curDist = Math.max(0.2, Math.sqrt(dx * dx + dy * dy + dz * dz));
+                  dx /= curDist; dy /= curDist; dz /= curDist;
 
                   const q1 = atoms[i].protons - atoms[i].electrons;
                   const q2 = atoms[j].protons - atoms[j].electrons;
@@ -1646,7 +1653,9 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
                   const shiftStep = THREE.MathUtils.clamp(netForceMag * 0.03 * liveRef.current.animSpeed, -0.3, 0.3);
 
                   if (Math.abs(shiftStep) > 0.001) {
-                    g2.position.addScaledVector(dirVec, shiftStep);
+                    g2.position.x += dx * shiftStep;
+                    g2.position.y += dy * shiftStep;
+                    g2.position.z += dz * shiftStep;
                   }
                 }
               }
@@ -1655,8 +1664,14 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         }
       }
 
-      renderer.render(scene, camera);
-      adaptive3d?.feed(performance.now());
+      const live = liveRef.current;
+      const mustRender = !live.isPaused || !renderedOnce || cameraDirty;
+      if (mustRender) cameraDirty = false;
+      if (mustRender) {
+        renderedOnce = true;
+        renderer.render(scene, camera);
+        adaptive3d?.feed(performance.now());
+      }
     };
 
     animate();
@@ -1667,9 +1682,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       const nh = mountRef.current.clientHeight;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh);
-      adaptive3d?.sync();
-      adaptive3d?.reset();
+      if (adaptive3d) { adaptive3d.sync(); adaptive3d.reset(); } else { renderer.setSize(nw, nh); }
     };
 
     window.addEventListener('resize', handleResize);

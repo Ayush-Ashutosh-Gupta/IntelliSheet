@@ -7,8 +7,8 @@ import { poolsFromEnv, tryPool, poolReady } from "./src/ai-server-core";
 dotenv.config();
 
 // IntelliSheet-AI server steps. Keys live only in the server environment:
-// LITEROUTER_KEYS and UNOROUTER_KEYS (comma-separated, up to 5 each), and
-// optional model names LITEROUTER_MODEL and UNOROUTER_MODEL. The browser
+// Numbered keys LiteRouter_1 to LiteRouter_5 (in order) plus the joined
+// list keys, up to 5 each, and optional model name overrides. The browser
 // only ever calls POST /api/ai and only ever sees the name IntelliSheet-AI.
 const aiPools = poolsFromEnv(process.env);
 
