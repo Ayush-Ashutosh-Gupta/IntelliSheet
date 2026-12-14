@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "intellisheet",
   "private": true,
   "version": "0.0.0",
+  "author": "AAG Studios - AAG AI Maniac Builder",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -12,7 +13,6 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^1.29.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.1.14",
     "@types/canvas-confetti": "^1.9.0",

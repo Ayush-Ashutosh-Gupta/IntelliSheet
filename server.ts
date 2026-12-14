@@ -1,58 +1,41 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import { poolsFromEnv, tryPool, poolReady } from "./src/ai-server-core";
 
 dotenv.config();
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// IntelliSheet-AI server steps. Keys live only in the server environment:
+// LITEROUTER_KEYS and UNOROUTER_KEYS (comma-separated, up to 5 each), and
+// optional model names LITEROUTER_MODEL and UNOROUTER_MODEL. The browser
+// only ever calls POST /api/ai and only ever sees the name IntelliSheet-AI.
+const aiPools = poolsFromEnv(process.env);
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Middleware
   app.use(express.json());
 
-  // API Routes
-  app.post("/api/generate", async (req, res) => {
-    try {
-      const { prompt, systemInstruction, useSearch } = req.body;
-      const config: any = {
-        systemInstruction: systemInstruction || "You are an expert academic assistant. Provide high-quality, accurate, and well-formatted educational content in Markdown.",
-      };
-      if (useSearch) {
-        config.tools = [{ googleSearch: {} }];
+  // One engine entry point for the browser. Tries each server pool in turn,
+  // rotating keys inside a pool. If no pool has a ready key, answers 503 so
+  // the browser moves to its last step. Keys never leave the server.
+  app.post("/api/ai", async (req, res) => {
+    const { prompt, systemInstruction } = req.body || {};
+    if (!prompt || typeof prompt !== "string") return res.status(400).json({ error: "Missing prompt" });
+    const debug = req.query.debug === "1" || req.body?.debug === true;
+    const trace: any[] = [];
+    for (const pool of aiPools) {
+      if (!poolReady(pool)) { trace.push({ pool: pool.name, skipped: "cooling down" }); continue; }
+      const out = await tryPool(pool, prompt, systemInstruction ? String(systemInstruction) : undefined);
+      trace.push({ pool: pool.name, ok: out.ok, status: out.status, triedKeys: out.triedKeys });
+      if (out.ok) {
+        return res.json(debug ? { text: out.text, trace } : { text: out.text });
       }
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config,
-      });
-
-      if (!response.text) {
-        return res.status(500).json({ error: "No output generated" });
-      }
-      res.json({ text: response.text });
-    } catch (error: any) {
-      console.error("AI Generation Error:", error);
-      const isQuota = error?.status === 429 || 
-                      error?.code === 429 || 
-                      error?.message?.includes("429") || 
-                      error?.message?.includes("quota") || 
-                      error?.message?.includes("RESOURCE_EXHAUSTED") ||
-                      (error?.details && JSON.stringify(error.details).includes("RESOURCE_EXHAUSTED"));
-
-      const errorMessage = isQuota
-        ? "Gemini API rate limit or quota exceeded (429). Please wait a moment before trying again."
-        : (error.message || "Failed to generate content.");
-
-      res.status(isQuota ? 429 : 500).json({ 
-        error: errorMessage,
-        isQuotaExceeded: isQuota
-      });
     }
+    if (aiPools.length === 0) return res.status(404).json({ error: "No server step is set up" });
+    return res.status(503).json(debug ? { error: "busy", trace } : { error: "busy" });
   });
 
   // Vite middleware for development

@@ -47,26 +47,65 @@ import {
   Check,
   Atom
 } from 'lucide-react';
-import { AtomicPlayground } from './components/AtomicPlayground';
-import { PhysicsPlayground } from './components/PhysicsPlayground';
+// The 3D playgrounds carry three.js. Load them only when a user opens them.
+const AtomicPlayground = React.lazy(() =>
+  import('./components/AtomicPlayground').then((m) => ({ default: m.AtomicPlayground }))
+);
+const PhysicsPlayground = React.lazy(() =>
+  import('./components/PhysicsPlayground').then((m) => ({ default: m.PhysicsPlayground }))
+);
+
+const PlaygroundLoader = ({ label }: { label: string }) => (
+  <div className="fixed inset-0 flex flex-col items-center justify-center gap-4 bg-[#070b12] text-white">
+    <div className="loader-ring" />
+    <p className="text-xs font-mono uppercase tracking-[0.2em] text-cyan-400">Loading {label}</p>
+  </div>
+);
 import { motion, AnimatePresence } from 'motion/react';
-import ReactMarkdown from 'react-markdown';
-import { marked } from 'marked';
-import remarkMath from 'remark-math';
-import remarkGfm from 'remark-gfm';
-import rehypeKatex from 'rehype-katex';
-import { evaluate } from 'mathjs';
-import confetti from 'canvas-confetti';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import appLogo from './assets/images/cosmic_astral_flame_1785581022631.jpg';
+import { ThemeContext, useTheme } from './theme';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { buildDefaultSyllabus, migratePreferences, syllabusToSubjects, trackSummary, type SyllabusSubject, type Track } from './syllabus';
+import { TrackFields, type TrackFieldsValue } from './components/TrackFields';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { generateWithProviders, AI_BUSY_MESSAGE } from './providers';
+// The syllabus screen loads only when a user opens it, so its code stays
+// out of the first-load chunk.
+const SyllabusStudio = React.lazy(() =>
+  import('./components/SyllabusStudio').then((m) => ({ default: m.SyllabusStudio }))
+);
+const AISettings = React.lazy(() =>
+  import('./components/AISettings').then((m) => ({ default: m.AISettings }))
+);
+const AISettingsLoader = () => (
+  <div className="state-loading panel-in">
+    <div className="loader-ring" />
+    <p className="text-xs font-mono uppercase tracking-[0.2em] theme-subtext">Loading IntelliSheet-AI</p>
+  </div>
+);
+const SyllabusLoader = () => (
+  <div className="state-loading panel-in">
+    <div className="loader-ring" />
+    <p className="text-xs font-mono uppercase tracking-[0.2em] theme-subtext">Loading My Syllabus</p>
+  </div>
+);
 
 // --- Utilities ---
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
+
+/**
+ * Writes the pointer position into CSS variables so the spotlight effect
+ * costs zero React renders and zero animation frames.
+ */
+const trackPointer = (e: React.MouseEvent<HTMLElement>) => {
+  const el = e.currentTarget;
+  const rect = el.getBoundingClientRect();
+  el.style.setProperty('--mx', `${((e.clientX - rect.left) / rect.width) * 100}%`);
+  el.style.setProperty('--my', `${((e.clientY - rect.top) / rect.height) * 100}%`);
+};
 
 // --- Types ---
 type Module = 
@@ -86,6 +125,8 @@ type Module =
   | 'physics-playground'
   | 'history'
   | 'profile'
+  | 'ai-settings'
+  | 'syllabus'
   | 'setup';
 
 interface UserPreferences {
@@ -93,6 +134,15 @@ interface UserPreferences {
   country: string;
   board: string;
   grade: string;
+  level?: 'school' | 'university';
+  programme?: string;
+  year?: string;
+  stream?: string;
+  branch?: string;
+  specialisation?: string;
+  institute?: string;
+  syllabus?: SyllabusSubject[];
+  syllabusSource?: 'default' | 'ai' | 'edited';
   subjects: string[];
   avatarStyle?: string;
   avatarSeed?: string;
@@ -100,6 +150,35 @@ interface UserPreferences {
   username?: string;
   competitiveTarget?: string;
 }
+
+const prefsToTrack = (prefs: UserPreferences): TrackFieldsValue => ({
+  level: prefs.level || (prefs.grade === 'Undergraduate' ? 'university' : 'school'),
+  programme: prefs.programme || prefs.board || 'CBSE',
+  year: prefs.year || (prefs.grade && prefs.grade !== 'Undergraduate' ? prefs.grade : 'Semester 1'),
+  stream: prefs.stream || '',
+  branch: prefs.branch || '',
+  specialisation: prefs.specialisation || '',
+  institute: prefs.institute || '',
+  country: prefs.country || 'India',
+});
+
+const syncLegacy = (prefs: UserPreferences, track: Track): UserPreferences => ({
+  ...prefs,
+  level: track.level,
+  programme: track.programme,
+  year: track.year,
+  stream: track.stream || '',
+  branch: track.branch || '',
+  specialisation: track.specialisation || '',
+  institute: track.institute || '',
+  country: track.country || 'India',
+  board: track.level === 'school' ? track.programme : track.programme,
+  grade: track.level === 'school' ? track.year : 'Undergraduate',
+});
+
+
+const syllabusSubjects = (prefs: UserPreferences, fallback: any[]) =>
+  prefs.syllabus && prefs.syllabus.length > 0 ? syllabusToSubjects(prefs.syllabus) : fallback;
 
 interface HistoryItem {
   id: string;
@@ -277,7 +356,7 @@ const generateFallbackContent = (prompt: string, systemInstruction?: string): st
 
   return `# ${topicName}: Master Study Notes
 
-*(Generated via Offline Backup Engine due to temporary AI API rate limits)*
+*(Generated with IntelliSheet-AI. IntelliSheet-AI was busy, so this is the built-in backup copy.)*
 
 ---
 
@@ -319,47 +398,18 @@ $$I = \\int_{0}^{\\pi/4} \\ln(2) d\\theta - I \\implies 2I = \\frac{\\pi}{4} \\l
 
 const generateAIContent = async (prompt: string, systemInstruction?: string, useSearch: boolean = false) => {
   try {
-    const response = await fetch('/api/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ prompt, systemInstruction, useSearch }),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({ error: `HTTP Error ${response.status}` }));
-      console.warn("AI Generation Endpoint Warning:", response.status, errorData);
-
-      if (response.status === 429 || errorData.isQuotaExceeded) {
-        console.warn("Gemini API rate limit / quota exceeded (429). Falling back to offline masterclass content.");
-        return generateFallbackContent(prompt, systemInstruction);
-      }
-      throw new Error(errorData.error || `HTTP Error ${response.status}`);
-    }
-
-    const data = await response.json();
-    if (!data.text) {
-      throw new Error("No output generated");
-    }
-    return data.text;
+    const res = await generateWithProviders(prompt, systemInstruction, useSearch);
+    return res.text;
   } catch (error: any) {
-    console.error("AI Generation Error:", error);
-    if (error.message?.includes("429") || error.message?.includes("quota") || error.message?.includes("RESOURCE_EXHAUSTED") || error.message?.includes("HTTP Error")) {
-      console.warn("Falling back to offline masterclass content due to API error.");
-      return generateFallbackContent(prompt, systemInstruction);
+    if (error?.code === 'AI_BUSY' || error?.message === AI_BUSY_MESSAGE) {
+      throw new Error(AI_BUSY_MESSAGE);
+    }
+    if (error?.name === 'TypeError' || error?.message === 'Failed to fetch') {
+      throw new Error('IntelliSheet-AI is busy right now. Try again in a moment.');
     }
     throw error;
   }
 };
-
-// --- Context ---
-const ThemeContext = React.createContext<{ theme: 'dark' | 'light', toggleTheme: () => void }>({
-  theme: 'dark',
-  toggleTheme: () => {},
-});
-
-const useTheme = () => React.useContext(ThemeContext);
 
 // --- Constants & Data ---
 
@@ -493,7 +543,7 @@ const isCompetitiveFallback = (country: string, exam: string) => {
 const FallbackNotice = ({ isFallback, message }: { isFallback: boolean, message?: string }) => {
   if (!isFallback) return null;
   return (
-    <div className="bg-orange-500/10 border border-orange-500/20 text-orange-400 p-3 rounded-xl text-xs font-medium flex items-center gap-2 mb-4">
+    <div className="alert alert-warn mb-4 text-xs">
       <AlertTriangle className="w-4 h-4 flex-shrink-0" />
       {message || "Showing CBSE-equivalent topics — full curriculum mapping coming soon"}
     </div>
@@ -502,154 +552,164 @@ const FallbackNotice = ({ isFallback, message }: { isFallback: boolean, message?
 
 // --- Components ---
 
-const GlassCard = ({ children, className, ...props }: any) => {
-  const { theme } = React.useContext(ThemeContext);
+const GlassCard = ({ children, className, sheen = true, ...props }: any) => {
+  // Card content sits in a wrapper, so vertical rhythm classes must move to it.
+  const rhythm = String(className || '')
+    .split(/\s+/)
+    .filter((token: string) => token.startsWith('space-y-'))
+    .join(' ');
+
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 15 }}
-      animate={{ opacity: 1, y: 0 }}
-      whileHover={{ y: -2 }}
-      transition={{ duration: 0.3, ease: "easeOut" }}
+    <div
+      onMouseMove={trackPointer}
       className={cn(
-        "ghostly-tint rounded-2xl relative group",
+        "glass lift spotlight rounded-3xl relative group",
+        sheen && "sheen",
         className
       )}
       {...props}
     >
-      <div className="relative z-10">
+      <div className={cn("relative z-10", rhythm)}>
         {children}
       </div>
-    </motion.div>
+    </div>
   );
 };
 
 const NeonButton = ({ children, className, variant = 'primary', ...props }: any) => {
-  const { theme } = React.useContext(ThemeContext);
-  const variants = {
-    primary: theme === 'dark' 
-      ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/30 hover:bg-cyan-500/20 hover:border-cyan-500/50 shadow-[0_0_20px_rgba(6,182,212,0.15)] hover:shadow-[0_0_30px_rgba(6,182,212,0.3)]"
-      : "bg-cyan-600 text-white border-cyan-600 hover:bg-cyan-700 shadow-md shadow-cyan-600/20 hover:shadow-lg hover:shadow-cyan-600/30",
-    secondary: theme === 'dark'
-      ? "bg-zinc-800/60 text-zinc-200 border-zinc-700/60 hover:bg-zinc-700/60 hover:text-white"
-      : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/80 hover:text-slate-900",
-    accent: theme === 'dark'
-      ? "bg-purple-500/10 text-purple-400 border-purple-500/30 hover:bg-purple-500/20 hover:border-purple-500/50 shadow-[0_0_20px_rgba(168,85,247,0.15)] hover:shadow-[0_0_30px_rgba(168,85,247,0.3)]"
-      : "bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-md shadow-purple-600/20 hover:shadow-lg hover:shadow-purple-600/30",
-    ghost: theme === 'dark'
-      ? "bg-transparent text-zinc-400 hover:text-white hover:bg-white/5 border-transparent"
-      : "bg-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100 border-transparent",
-  };
-
   return (
-    <motion.button 
-      whileHover={{ scale: 1.01 }}
-      whileTap={{ scale: 0.98 }}
+    <button
       className={cn(
-        "px-6 py-3 rounded-2xl border transition-all duration-300 flex items-center justify-center gap-2 font-semibold disabled:opacity-50 disabled:cursor-not-allowed",
-        variants[variant as keyof typeof variants],
+        "btn-glass",
+        variant === 'primary' && "btn-primary",
+        variant === 'accent' && "btn-accent",
+        variant === 'secondary' && "btn-secondary",
+        variant === 'ghost' && "btn-ghost",
         className
       )}
       {...props}
     >
       {children}
-    </motion.button>
+    </button>
   );
 };
 
+/**
+ * Ambient background. All motion is CSS transform only, and the auras use
+ * radial gradients instead of blur filters, so the GPU never re-blurs a
+ * large layer on each frame.
+ */
 const CosmicBackground = ({ theme }: { theme: 'dark' | 'light' }) => {
-  const [mousePos, setMousePos] = useState({ x: -500, y: -500 });
+  const glowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      setMousePos({ x: e.clientX, y: e.clientY });
+    if (window.matchMedia('(hover: none)').matches) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    let raf = 0;
+    let targetX = 0;
+    let targetY = 0;
+    let currentX = 0;
+    let currentY = 0;
+
+    const tick = () => {
+      raf = 0;
+      currentX += (targetX - currentX) * 0.09;
+      currentY += (targetY - currentY) * 0.09;
+      if (glowRef.current) {
+        glowRef.current.style.transform = `translate3d(${currentX}px, ${currentY}px, 0)`;
+      }
+      if (Math.abs(targetX - currentX) > 0.5 || Math.abs(targetY - currentY) > 0.5) {
+        raf = requestAnimationFrame(tick);
+      }
     };
-    window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
+
+    const onMove = (e: MouseEvent) => {
+      targetX = e.clientX;
+      targetY = e.clientY;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+
+    window.addEventListener('mousemove', onMove, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 
   return (
     <div className={cn(
-      "fixed inset-0 -z-10 overflow-hidden pointer-events-none transition-colors duration-1000",
-      theme === 'dark' ? "bg-[#080c14]" : "bg-[#eef2f7]"
+      "cosmic-layer fixed inset-0 -z-10 overflow-hidden pointer-events-none",
+      theme === 'dark' ? "bg-[#070b12]" : "bg-[#eef3f8]"
     )}>
-      {/* Subtle Micro-Dot Mesh Grid */}
-      <div 
-        className="absolute inset-0 transition-opacity duration-1000"
+      {/* Hairline mesh, faded at the edges */}
+      <div
+        className="absolute inset-0"
         style={{
-          backgroundImage: theme === 'dark' 
-            ? `radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px)` 
-            : `radial-gradient(rgba(100, 116, 139, 0.15) 1px, transparent 1px)`,
-          backgroundSize: '32px 32px',
-          opacity: theme === 'dark' ? 0.35 : 0.5
+          backgroundImage: theme === 'dark'
+            ? 'linear-gradient(rgba(148,163,184,0.055) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.055) 1px, transparent 1px)'
+            : 'linear-gradient(rgba(100,116,139,0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(100,116,139,0.07) 1px, transparent 1px)',
+          backgroundSize: '58px 58px',
+          maskImage: 'radial-gradient(120% 120% at 50% 0%, #000 30%, transparent 78%)',
+          WebkitMaskImage: 'radial-gradient(120% 120% at 50% 0%, #000 30%, transparent 78%)',
         }}
       />
 
-      {/* Soothing Ambient Floating Orbs */}
-      <motion.div
-        className="absolute -top-32 -left-32 w-[600px] h-[600px] rounded-full blur-[130px]"
+      {/* Liquid auras: soft radial gradients, drifting on the compositor */}
+      <div
+        className="aura"
         style={{
-          background: theme === 'dark' 
-            ? 'radial-gradient(circle, rgba(14, 165, 233, 0.12) 0%, transparent 70%)' 
-            : 'radial-gradient(circle, rgba(186, 230, 253, 0.45) 0%, transparent 70%)'
-        }}
-        animate={{
-          x: [0, 40, -20, 0],
-          y: [0, -30, 30, 0],
-        }}
-        transition={{
-          duration: 20,
-          repeat: Infinity,
-          ease: "easeInOut"
-        }}
-      />
-
-      <motion.div
-        className="absolute top-1/3 -right-40 w-[650px] h-[650px] rounded-full blur-[140px]"
-        style={{
-          background: theme === 'dark' 
-            ? 'radial-gradient(circle, rgba(99, 102, 241, 0.1) 0%, transparent 70%)' 
-            : 'radial-gradient(circle, rgba(224, 231, 255, 0.55) 0%, transparent 70%)'
-        }}
-        animate={{
-          x: [0, -50, 20, 0],
-          y: [0, 40, -40, 0],
-        }}
-        transition={{
-          duration: 25,
-          repeat: Infinity,
-          ease: "easeInOut"
-        }}
-      />
-
-      <motion.div
-        className="absolute -bottom-40 left-1/3 w-[700px] h-[700px] rounded-full blur-[150px]"
-        style={{
-          background: theme === 'dark' 
-            ? 'radial-gradient(circle, rgba(168, 85, 247, 0.07) 0%, transparent 70%)' 
-            : 'radial-gradient(circle, rgba(238, 242, 255, 0.45) 0%, transparent 70%)'
-        }}
-        animate={{
-          x: [0, 30, -30, 0],
-          y: [0, -25, 25, 0],
-        }}
-        transition={{
-          duration: 28,
-          repeat: Infinity,
-          ease: "easeInOut"
-        }}
-      />
-
-      {/* Gentle Soft Mouse Highlight */}
-      <motion.div
-        className="absolute w-[450px] h-[450px] rounded-full blur-[110px] pointer-events-none"
-        style={{
-          left: mousePos.x - 225,
-          top: mousePos.y - 225,
+          top: '-18rem',
+          left: '-14rem',
+          width: '44rem',
+          height: '44rem',
+          '--dur': '34s',
           background: theme === 'dark'
-            ? 'radial-gradient(circle, rgba(56, 189, 248, 0.05) 0%, transparent 70%)'
-            : 'radial-gradient(circle, rgba(186, 230, 253, 0.25) 0%, transparent 70%)'
+            ? 'radial-gradient(circle at center, rgba(14,165,233,0.16), transparent 62%)'
+            : 'radial-gradient(circle at center, rgba(56,189,248,0.3), transparent 62%)',
+        } as React.CSSProperties}
+      />
+      <div
+        className="aura"
+        style={{
+          top: '22%',
+          right: '-18rem',
+          width: '48rem',
+          height: '48rem',
+          '--dur': '42s',
+          animationDelay: '-8s',
+          background: theme === 'dark'
+            ? 'radial-gradient(circle at center, rgba(99,102,241,0.14), transparent 64%)'
+            : 'radial-gradient(circle at center, rgba(129,140,248,0.28), transparent 64%)',
+        } as React.CSSProperties}
+      />
+      <div
+        className="aura"
+        style={{
+          bottom: '-24rem',
+          left: '28%',
+          width: '52rem',
+          height: '52rem',
+          '--dur': '50s',
+          animationDelay: '-20s',
+          background: theme === 'dark'
+            ? 'radial-gradient(circle at center, rgba(168,85,247,0.1), transparent 66%)'
+            : 'radial-gradient(circle at center, rgba(217,180,255,0.3), transparent 66%)',
+        } as React.CSSProperties}
+      />
+
+      {/* Pointer-following glow. Moved by one rAF loop, no React state. */}
+      <div
+        ref={glowRef}
+        className="cursor-glow"
+        style={{
+          left: 0,
+          top: 0,
+          opacity: theme === 'dark' ? 0.9 : 0.75,
+          background: theme === 'dark'
+            ? 'radial-gradient(circle at center, rgba(56,189,248,0.1), transparent 62%)'
+            : 'radial-gradient(circle at center, rgba(56,189,248,0.2), transparent 62%)',
         }}
-        transition={{ type: 'spring', damping: 40, stiffness: 90, mass: 0.6 }}
       />
     </div>
   );
@@ -660,23 +720,14 @@ const IntroAnimation = ({ onComplete }: { onComplete: () => void }) => {
   const [progress, setProgress] = useState(0);
 
   useEffect(() => {
-    // Smooth microchip progress counter
-    const interval = setInterval(() => {
-      setProgress(prev => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          return 100;
-        }
-        return prev + 3;
-      });
-    }, 20);
-
-    const finishTimer = setTimeout(() => {
-      onComplete();
-    }, 1800);
+    // Two timers instead of a 50-tick interval: fewer renders, same feel.
+    const midTimer = setTimeout(() => setProgress(62), 620);
+    const lateTimer = setTimeout(() => setProgress(100), 1400);
+    const finishTimer = setTimeout(() => onComplete(), 1750);
 
     return () => {
-      clearInterval(interval);
+      clearTimeout(midTimer);
+      clearTimeout(lateTimer);
       clearTimeout(finishTimer);
     };
   }, [onComplete]);
@@ -685,7 +736,7 @@ const IntroAnimation = ({ onComplete }: { onComplete: () => void }) => {
     <motion.div
       initial={{ opacity: 1 }}
       animate={{ opacity: 1 }}
-      exit={{ opacity: 0, filter: "blur(12px)", scale: 0.98 }}
+      exit={{ opacity: 0, scale: 0.98 }}
       transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
       className={cn(
         "fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden transition-colors duration-500 select-none",
@@ -771,364 +822,24 @@ const IntroAnimation = ({ onComplete }: { onComplete: () => void }) => {
     </motion.div>
   );
 };
+// Markdown + KaTeX + the HTML export live in a separate chunk, so the first
+// screen does not download or parse them.
+const LazyMarkdownRenderer = React.lazy(() => import('./components/MarkdownRenderer'));
 
-export const downloadAsHTML = (title: string, markdownContent: string) => {
-  // Extract display math $$ ... $$ and \[ ... \]
-  const displayMaths: string[] = [];
-  let placeholderMd = markdownContent.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
-    displayMaths.push(math);
-    return `@@MATH_DISPLAY_${displayMaths.length - 1}@@`;
-  });
-  placeholderMd = placeholderMd.replace(/\\\[([\s\S]+?)\\\]/g, (_, math) => {
-    displayMaths.push(math);
-    return `@@MATH_DISPLAY_${displayMaths.length - 1}@@`;
-  });
-
-  // Extract inline math $ ... $ and \( ... \)
-  const inlineMaths: string[] = [];
-  placeholderMd = placeholderMd.replace(/\$([^\$\n]+?)\$/g, (_, math) => {
-    inlineMaths.push(math);
-    return `@@MATH_INLINE_${inlineMaths.length - 1}@@`;
-  });
-  placeholderMd = placeholderMd.replace(/\\\(([\s\S]+?)\\\)/g, (_, math) => {
-    inlineMaths.push(math);
-    return `@@MATH_INLINE_${inlineMaths.length - 1}@@`;
-  });
-
-  let parsedBody = '';
-  try {
-    parsedBody = marked.parse(placeholderMd) as string;
-  } catch (e) {
-    parsedBody = placeholderMd.replace(/\n/g, '<br/>');
-  }
-
-  // Restore & pre-render display math with KaTeX
-  displayMaths.forEach((math, idx) => {
-    try {
-      const rendered = katex.renderToString(math.trim(), { displayMode: true, throwOnError: false });
-      const placeholder = `@@MATH_DISPLAY_${idx}@@`;
-      const pRegex = new RegExp(`<p>\\s*${placeholder}\\s*<\\/p>`, 'g');
-      if (pRegex.test(parsedBody)) {
-        parsedBody = parsedBody.replace(pRegex, `<div class="math-display-wrapper">${rendered}</div>`);
-      } else {
-        parsedBody = parsedBody.split(placeholder).join(rendered);
-      }
-    } catch (err) {
-      parsedBody = parsedBody.split(`@@MATH_DISPLAY_${idx}@@`).join(`$$${math}$$`);
-    }
-  });
-
-  // Restore & pre-render inline math with KaTeX
-  inlineMaths.forEach((math, idx) => {
-    try {
-      const rendered = katex.renderToString(math.trim(), { displayMode: false, throwOnError: false });
-      parsedBody = parsedBody.split(`@@MATH_INLINE_${idx}@@`).join(rendered);
-    } catch (err) {
-      parsedBody = parsedBody.split(`@@MATH_INLINE_${idx}@@`).join(`$${math}$`);
-    }
-  });
-
-  const fullHtml = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} - IntelliSheet AI</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
-    
-    *, *::before, *::after { box-sizing: border-box; }
-
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background-color: #f1f5f9;
-      color: #0f172a;
-      line-height: 1.7;
-      margin: 0;
-      padding: 40px 20px;
-    }
-
-    .container {
-      max-width: 920px;
-      margin: 0 auto;
-      background: #ffffff;
-      padding: 48px 56px;
-      border-radius: 24px;
-      box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
-      border: 1px solid #cbd5e1;
-    }
-
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 2px solid #0284c7;
-      padding-bottom: 20px;
-      margin-bottom: 36px;
-    }
-
-    .header-brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .header-title {
-      font-size: 24px;
-      font-weight: 900;
-      letter-spacing: -0.02em;
-      color: #0f172a;
-      margin: 0;
-    }
-
-    .header-badge {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      background: #e0f2fe;
-      color: #0369a1;
-      padding: 6px 14px;
-      border-radius: 9999px;
-      border: 1px solid #bae6fd;
-    }
-
-    h1 { font-size: 28px; font-weight: 800; color: #0f172a; margin-top: 32px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; }
-    h2 { font-size: 22px; font-weight: 700; color: #0369a1; margin-top: 28px; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px; }
-    h3 { font-size: 18px; font-weight: 600; color: #334155; margin-top: 24px; }
-    h4 { font-size: 16px; font-weight: 600; color: #475569; margin-top: 20px; }
-    p { margin-bottom: 16px; font-size: 15px; color: #334155; }
-    ul, ol { padding-left: 24px; margin-bottom: 20px; color: #334155; }
-    li { margin-bottom: 8px; font-size: 15px; }
-
-    code {
-      font-family: 'JetBrains Mono', monospace;
-      background: #f1f5f9;
-      color: #0284c7;
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-size: 13.5px;
-      border: 1px solid #e2e8f0;
-    }
-
-    pre {
-      background: #0f172a;
-      color: #f8fafc;
-      padding: 20px 24px;
-      border-radius: 14px;
-      overflow-x: auto;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 14px;
-      line-height: 1.6;
-      margin: 20px 0;
-      border: 1px solid #1e293b;
-    }
-
-    pre code {
-      background: transparent;
-      color: inherit;
-      padding: 0;
-      border: none;
-    }
-
-    blockquote {
-      border-left: 4px solid #0284c7;
-      background: #f0f9ff;
-      padding: 14px 20px;
-      margin: 24px 0;
-      border-radius: 0 12px 12px 0;
-      font-style: italic;
-      color: #0369a1;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 24px 0;
-      font-size: 14px;
-    }
-
-    th, td {
-      border: 1px solid #cbd5e1;
-      padding: 12px 16px;
-      text-align: left;
-    }
-
-    th {
-      background-color: #f8fafc;
-      font-weight: 700;
-      color: #0f172a;
-    }
-
-    tr:nth-child(even) {
-      background-color: #f8fafc;
-    }
-
-    hr {
-      border: 0;
-      height: 1px;
-      background: #e2e8f0;
-      margin: 32px 0;
-    }
-
-    .footer {
-      margin-top: 48px;
-      padding-top: 20px;
-      border-top: 1px solid #e2e8f0;
-      text-align: center;
-      font-size: 12px;
-      color: #94a3b8;
-    }
-
-    .math-display-wrapper {
-      margin: 20px 0;
-      overflow-x: auto;
-      overflow-y: hidden;
-      padding: 14px;
-      background: #f8fafc;
-      border-radius: 12px;
-      border: 1px solid #e2e8f0;
-      text-align: center;
-    }
-
-    .katex-display {
-      margin: 0 !important;
-    }
-
-    @media print {
-      body { background: white; padding: 0; }
-      .container { border: none; box-shadow: none; padding: 0; max-width: 100%; }
-      .no-print { display: none; }
-    }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <div class="header-brand">
-        <h1 class="header-title" style="margin:0; border:none; padding:0;">${title}</h1>
-      </div>
-      <span class="header-badge">IntelliSheet AI</span>
-    </div>
-    
-    <div class="content">
-      ${parsedBody}
-    </div>
-
-    <div class="footer">
-      Generated with IntelliSheet AI OS &bull; Next-Gen Academic & Competitive Study Engine
-    </div>
+const MarkdownSkeleton = () => (
+  <div className="space-y-3 py-6" aria-hidden="true">
+    <div className="h-3 w-24 rounded-full bg-white/10 animate-pulse" />
+    <div className="h-4 w-full rounded-full bg-white/10 animate-pulse" />
+    <div className="h-4 w-11/12 rounded-full bg-white/10 animate-pulse" />
+    <div className="h-4 w-8/12 rounded-full bg-white/10 animate-pulse" />
   </div>
-</body>
-</html>`;
+);
 
-  const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  const safeFilename = title.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'intellisheet_notes';
-  link.download = `${safeFilename}.html`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-};
-
-const MarkdownRenderer = ({ content, title }: { content: string; title?: string }) => {
-  const { theme } = React.useContext(ThemeContext);
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleDownload = () => {
-    downloadAsHTML(title || "IntelliSheet_Notes", content);
-  };
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className={cn(
-        "flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border transition-all no-print",
-        theme === 'dark' ? "bg-zinc-950/80 border-white/10" : "bg-slate-100/90 border-slate-300/80 shadow-sm"
-      )}>
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
-          <span className={cn("text-xs font-mono font-bold tracking-wider uppercase", theme === 'dark' ? "text-cyan-400" : "text-cyan-800")}>
-            {title || "Study Material"}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className={cn(
-              "flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer",
-              copied 
-                ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-400"
-                : (theme === 'dark' ? "bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white" : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50")
-            )}
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? "Copied!" : "Copy"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownload}
-            className={cn(
-              "flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer shadow-sm",
-              theme === 'dark' 
-                ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300 hover:bg-cyan-500/30" 
-                : "bg-cyan-600 border-cyan-600 text-white hover:bg-cyan-700"
-            )}
-            title="Download formatted HTML file"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download HTML</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrint}
-            className={cn(
-              "flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer",
-              theme === 'dark' ? "bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white" : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
-            )}
-            title="Print or Save as PDF"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>Print / PDF</span>
-          </button>
-        </div>
-      </div>
-
-      <div 
-        className={cn(
-          "prose max-w-none transition-colors duration-300",
-          theme === 'dark'
-            ? "prose-invert prose-p:text-zinc-300 prose-headings:text-cyan-400 prose-a:text-cyan-400 prose-strong:text-white prose-code:text-cyan-300 prose-pre:bg-zinc-950 prose-pre:border prose-pre:border-white/10 prose-td:border-white/10 prose-th:border-white/10 prose-table:border-white/10 prose-table:border"
-            : "prose-slate prose-p:text-slate-800 prose-headings:text-cyan-800 prose-a:text-cyan-700 prose-strong:text-slate-900 prose-code:text-cyan-800 prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-pre:border prose-pre:border-slate-800 prose-td:border-slate-300 prose-th:border-slate-300 prose-table:border-slate-300 prose-table:border"
-        )}
-      >
-        <ReactMarkdown
-          remarkPlugins={[remarkMath, remarkGfm]}
-          rehypePlugins={[rehypeKatex]}
-        >
-          {content}
-        </ReactMarkdown>
-      </div>
-    </div>
-  );
-};
+const MarkdownRenderer = (props: { content: string; title?: string }) => (
+  <React.Suspense fallback={<MarkdownSkeleton />}>
+    <LazyMarkdownRenderer {...props} />
+  </React.Suspense>
+);
 
 const AvatarImage = ({ prefs, className }: { prefs: UserPreferences; className?: string }) => {
   if (prefs.customAvatar) {
@@ -1171,7 +882,7 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-6">
+    <div className="fixed inset-0 z-[60] flex items-start sm:items-center justify-center overflow-y-auto p-4 sm:p-6">
       <motion.div 
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -1182,7 +893,7 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
       <motion.div 
         initial={{ opacity: 0, scale: 0.9, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="relative w-full max-w-md glass-card p-8 space-y-8"
+        className="relative w-full max-w-md glass-card p-6 sm:p-8 my-auto space-y-6"
       >
         <div className="flex justify-center">
           <div className="w-16 h-16 bg-purple-500/20 rounded-2xl flex items-center justify-center">
@@ -1191,13 +902,13 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
         </div>
 
         <div className="text-center space-y-2">
-          <h2 className="text-3xl font-black text-white">Your Profile</h2>
-          <p className="text-zinc-500 text-sm font-medium">Customize your avatar for IntelliSheet</p>
+          <h2 className="text-2xl sm:text-3xl theme-heading">Your Profile</h2>
+          <p className="theme-subtext text-sm font-medium">Customize your avatar for IntelliSheet</p>
         </div>
 
         <div className="space-y-6">
               <div className="flex flex-col items-center space-y-4">
-                <div className="w-20 h-20 bg-zinc-900 rounded-2xl flex items-center justify-center overflow-hidden border border-white/10 relative group">
+                <div className="w-20 h-20 glass-soft rounded-2xl flex items-center justify-center overflow-hidden relative group">
                   <AvatarImage prefs={localPrefs} className="w-full h-full" />
                   <label className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer">
                     <FileUp className="w-6 h-6 text-white" />
@@ -1208,7 +919,7 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
                   <select
                     value={localPrefs.avatarStyle || 'avataaars'}
                     onChange={e => setLocalPrefs({ ...localPrefs, customAvatar: undefined, avatarStyle: e.target.value })}
-                    className="bg-zinc-950 border border-white/5 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                    className="theme-input !px-3 !py-2 text-xs"
                   >
                     <option value="avataaars">Avataaars</option>
                     <option value="bottts">Robots</option>
@@ -1221,7 +932,7 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
                   <button
                     type="button"
                     onClick={handleRandomSeed}
-                    className="flex items-center justify-center gap-1 bg-zinc-900 hover:bg-zinc-800 border border-white/5 text-zinc-300 hover:text-white rounded-xl px-3 py-2 text-xs font-bold transition-all"
+                    className="btn-glass btn-secondary !px-3 !py-2 text-xs"
                   >
                     <Dice5 className="w-4 h-4" /> Random PFP
                   </button>
@@ -1229,13 +940,13 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
               </div>
 
               <div className="space-y-2 mt-6">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Username</label>
+                <label className="field-label">Username</label>
                 <input 
                   type="text" 
                   value={localPrefs.username || 'Guest User'} 
                   onChange={e => setLocalPrefs({ ...localPrefs, username: e.target.value })}
                   placeholder="Enter your username" 
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50" 
+                  className="theme-input" 
                 />
               </div>
 
@@ -1249,110 +960,70 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
 };
 
 const SetupModal = ({ onComplete }: { onComplete: (prefs: UserPreferences) => void }) => {
-  const { theme } = React.useContext(ThemeContext);
-  const [prefs, setPrefs] = useState<UserPreferences>({
-    type: 'academic',
-    country: 'India',
-    board: 'CBSE',
-    grade: 'Grade 10',
-    subjects: [],
-    avatarStyle: 'avataaars',
-    avatarSeed: 'Felix',
-    username: 'Guest Scholar',
-    competitiveTarget: 'None'
+  const [prefs, setPrefs] = useState<UserPreferences>(() => {
+    const base: UserPreferences = {
+      type: 'academic', country: 'India', board: 'CBSE', grade: 'Grade 9', subjects: [],
+      avatarStyle: 'avataaars', avatarSeed: 'Felix', username: 'Guest Scholar', competitiveTarget: 'None',
+      level: 'school', programme: 'CBSE', year: 'Grade 9', stream: '', branch: '', specialisation: '', institute: '',
+      syllabusSource: 'default',
+    };
+    base.syllabus = buildDefaultSyllabus(prefsToTrack(base));
+    return base;
   });
+  const [subjectText, setSubjectText] = useState('');
 
-  const handleGradeChange = (newGrade: string) => {
-    let newBoard = prefs.board;
-    if (newGrade === 'Undergraduate') {
-      newBoard = 'CSE';
-    } else {
-      newBoard = 'CBSE';
-    }
-    setPrefs({ ...prefs, grade: newGrade, board: newBoard });
+  const handleTrackChange = (track: TrackFieldsValue) => {
+    setPrefs((prev) => {
+      const next = syncLegacy(prev, track);
+      return { ...next, syllabus: buildDefaultSyllabus(track), syllabusSource: 'default' as const };
+    });
+  };
+
+  const handleStart = () => {
+    const subjects = subjectText.split(',').map((x) => x.trim()).filter(Boolean);
+    onComplete({ ...prefs, subjects: subjects.length ? subjects : prefs.subjects });
   };
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center p-6 bg-black/80 backdrop-blur-xl">
-      <motion.div 
+    <div className="fixed inset-0 z-[110] flex items-start sm:items-center justify-center overflow-y-auto p-4 sm:p-6 bg-black/70 backdrop-blur-sm">
+      <motion.div
         initial={{ opacity: 0, scale: 0.9, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="w-full max-w-2xl glass-card p-10 space-y-10 border border-white/10"
+        className="w-full max-w-2xl glass-card p-6 sm:p-10 my-auto space-y-6 sm:space-y-8 border border-white/10"
       >
         <div className="text-center space-y-4">
           <div className="w-20 h-20 bg-cyan-500/20 rounded-3xl flex items-center justify-center mx-auto shadow-[0_0_30px_rgba(34,211,238,0.2)]">
             <GraduationCap className="w-10 h-10 text-cyan-400" />
           </div>
-          <h2 className="text-4xl font-black text-white tracking-tight">Personalize Your Journey</h2>
-          <p className="text-zinc-400 text-sm font-medium">Select your grade and curriculum to unlock personalized notes, tests, and learning stats.</p>
+          <h2 className="text-2xl sm:text-4xl theme-heading tracking-tight">Personalize Your Journey</h2>
+          <p className="theme-subtext text-sm font-medium">Tell us your level, institute and subjects. We set up your syllabus, notes and tests for your class.</p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-          <div className="space-y-3">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Account Type</label>
-            <select 
-              value={prefs.type}
-              onChange={(e) => setPrefs({...prefs, type: e.target.value as any})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-            >
+        <TrackFields value={prefsToTrack(prefs)} onChange={handleTrackChange} idPrefix="setup" />
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-2">
+            <label className="field-label">Account Type</label>
+            <select value={prefs.type} onChange={(e) => setPrefs({ ...prefs, type: e.target.value as any })} className="theme-input">
               <option value="academic">Academic</option>
               <option value="competitive">Competitive</option>
             </select>
           </div>
-
-          <div className="space-y-3">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Country</label>
-            <select 
-              value={prefs.country}
-              onChange={(e) => setPrefs({...prefs, country: e.target.value})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-            >
-              {COUNTRY_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
-
-          <div className="space-y-3">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Grade / Level</label>
-            <select 
-              value={prefs.grade}
-              onChange={(e) => handleGradeChange(e.target.value)}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-            >
-              {GRADE_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
-            </select>
-          </div>
-
-          <div className="space-y-3">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
-              {prefs.grade === 'Undergraduate' ? 'Undergraduate Course' : 'School Board'}
-            </label>
-            <select 
-              value={prefs.board}
-              onChange={(e) => setPrefs({...prefs, board: e.target.value})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-            >
-              {prefs.grade === 'Undergraduate' ? (
-                UNDERGRAD_BOARD_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
-              ) : (
-                ACADEMIC_BOARD_OPTIONS.map(b => <option key={b} value={b}>{b}</option>)
-              )}
-            </select>
-          </div>
-
-          <div className="space-y-3">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Target Competitive Exam (Optional)</label>
-            <select 
-              value={prefs.competitiveTarget || 'None'}
-              onChange={(e) => setPrefs({...prefs, competitiveTarget: e.target.value})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-            >
+          <div className="space-y-2">
+            <label className="field-label">Target Competitive Exam (Optional)</label>
+            <select value={prefs.competitiveTarget || 'None'} onChange={(e) => setPrefs({ ...prefs, competitiveTarget: e.target.value })} className="theme-input">
               <option value="None">None</option>
-              {COMPETITIVE_EXAM_OPTIONS.map(e => <option key={e} value={e}>{e}</option>)}
+              {COMPETITIVE_EXAM_OPTIONS.map((e) => <option key={e} value={e}>{e}</option>)}
             </select>
+          </div>
+          <div className="space-y-2 md:col-span-2">
+            <label className="field-label" htmlFor="setup-subjects">Your subjects (optional)</label>
+            <input id="setup-subjects" type="text" value={subjectText} onChange={(e) => setSubjectText(e.target.value)} className="theme-input" placeholder="e.g. Mathematics, Science, English" />
+            <p className="text-[11px] theme-subtext">You can add or change subjects later in My Syllabus.</p>
           </div>
         </div>
 
-        <NeonButton onClick={() => onComplete(prefs)} className="w-full py-5 text-lg">
+        <NeonButton onClick={handleStart} className="w-full py-5 text-lg">
           Start Learning <ArrowRight className="w-5 h-5" />
         </NeonButton>
       </motion.div>
@@ -1363,17 +1034,6 @@ const SetupModal = ({ onComplete }: { onComplete: (prefs: UserPreferences) => vo
 const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPrefs: UserPreferences, onUpdatePrefs: (prefs: UserPreferences) => void }) => {
   const [localPrefs, setLocalPrefs] = useState(userPrefs);
 
-  const handleGradeChange = (newGrade: string) => {
-    let newBoard = localPrefs.board;
-    if (newGrade === 'Undergraduate') {
-      newBoard = 'CSE';
-    } else {
-      if (!['CBSE', 'ICSE', 'State Board', 'IB'].includes(localPrefs.board)) {
-        newBoard = 'CBSE';
-      }
-    }
-    setLocalPrefs({ ...localPrefs, grade: newGrade, board: newBoard });
-  };
 
   const handleRandomSeed = () => {
     const randomSeeds = ['Aiden', 'Mia', 'Felix', 'Max', 'Luna', 'Oliver', 'Bella', 'Leo', 'Zoe', 'Simba', 'Loki', 'Milo', 'Cleo'];
@@ -1395,9 +1055,9 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
   return (
     <div className="space-y-12">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <GlassCard className="lg:col-span-2 p-10 space-y-10 border border-white/5">
+        <GlassCard className="lg:col-span-2 p-6 sm:p-10 space-y-10 border border-white/5">
           <div className="flex flex-col md:flex-row md:items-center gap-6">
-            <div className="w-24 h-24 rounded-3xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center relative group overflow-hidden">
+            <div className="w-24 h-24 rounded-3xl bg-cyan-400/10 border border-cyan-400/25 flex items-center justify-center relative group overflow-hidden">
               <AvatarImage prefs={localPrefs} className="w-20 h-20" />
               <label className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer">
                 <FileUp className="w-6 h-6 text-white" />
@@ -1406,14 +1066,15 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
             </div>
             <div className="flex-1 space-y-4">
               <div>
-                <h2 className="text-3xl font-black text-white">Profile & Settings</h2>
-                <p className="text-zinc-400 font-medium text-sm">Manage your account credentials and personal preferences</p>
+                <h2 className="text-2xl sm:text-3xl theme-heading">Profile & Settings</h2>
+                <p className="theme-subtext text-sm">{trackSummary(prefsToTrack(localPrefs))}</p>
+                <p className="theme-subtext text-xs">Manage your account credentials and personal preferences</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={localPrefs.avatarStyle || 'avataaars'}
                   onChange={e => setLocalPrefs({ ...localPrefs, customAvatar: undefined, avatarStyle: e.target.value })}
-                  className="bg-zinc-950 border border-white/5 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none"
+                  className="theme-input !px-3 !py-1.5 text-xs"
                 >
                   <option value="avataaars">Avataaars Style</option>
                   <option value="bottts">Robots Style</option>
@@ -1426,7 +1087,7 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
                 <button
                   type="button"
                   onClick={handleRandomSeed}
-                  className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 border border-white/5 text-zinc-400 hover:text-white rounded-lg px-3 py-1.5 text-xs font-bold transition-all"
+                  className="btn-glass btn-secondary !px-3 !py-1.5 text-xs"
                 >
                   <Dice5 className="w-4 h-4" /> Random Avatar
                 </button>
@@ -1435,80 +1096,54 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
           </div>
 
           <div className="space-y-8">
-            <h3 className="text-xl font-bold text-white">Personal Information</h3>
+            <h3 className="text-lg sm:text-xl font-bold theme-heading">Personal Information</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Username</label>
+                <label className="field-label">Username</label>
                 <input 
                   type="text"
                   value={localPrefs.username || 'Guest User'}
                   onChange={e => setLocalPrefs({ ...localPrefs, username: e.target.value })}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50"
+                  className="theme-input"
                   placeholder="Enter username"
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Account Type</label>
-                <select 
+                <label className="field-label">Account Type</label>
+                <select
                   value={localPrefs.type}
                   onChange={e => setLocalPrefs({...localPrefs, type: e.target.value as any})}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
+                  className="theme-input"
                 >
                   <option value="academic">Academic</option>
                   <option value="competitive">Competitive</option>
                 </select>
               </div>
-
               <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Country</label>
-                <select 
-                  value={localPrefs.country}
-                  onChange={e => setLocalPrefs({...localPrefs, country: e.target.value})}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-                >
-                  {COUNTRY_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Grade / Level</label>
-                <select 
-                  value={localPrefs.grade}
-                  onChange={e => handleGradeChange(e.target.value)}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-                >
-                  {GRADE_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
-                  {localPrefs.grade === 'Undergraduate' ? 'Undergraduate Course' : 'School Board'}
-                </label>
-                <select 
-                  value={localPrefs.board}
-                  onChange={e => setLocalPrefs({...localPrefs, board: e.target.value})}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
-                >
-                  {localPrefs.grade === 'Undergraduate' ? (
-                    UNDERGRAD_BOARD_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
-                  ) : (
-                    ACADEMIC_BOARD_OPTIONS.map(b => <option key={b} value={b}>{b}</option>)
-                  )}
-                </select>
-              </div>
-              <div className="space-y-2 md:col-span-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Target Competitive Exam (Optional)</label>
-                <select 
+                <label className="field-label">Target Competitive Exam (Optional)</label>
+                <select
                   value={localPrefs.competitiveTarget || 'None'}
                   onChange={e => setLocalPrefs({...localPrefs, competitiveTarget: e.target.value})}
-                  className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-cyan-500/50 appearance-none"
+                  className="theme-input"
                 >
                   <option value="None">None</option>
                   {COMPETITIVE_EXAM_OPTIONS.map(e => <option key={e} value={e}>{e}</option>)}
                 </select>
               </div>
+              <div className="md:col-span-2">
+                <TrackFields
+                  idPrefix="profile"
+                  value={prefsToTrack(localPrefs)}
+                  onChange={(track) => setLocalPrefs((prev) => syncLegacy(prev, track))}
+                />
+                <p className="text-[11px] theme-subtext mt-3">Changing your level, programme or branch resets the syllabus to the built-in default for the new track. Your saved notes and history stay.</p>
+              </div>
+            </div>
+            <div className="pt-2">
+              <React.Suspense fallback={<AISettingsLoader />}>
+                <AISettings />
+              </React.Suspense>
             </div>
             <div>
               <NeonButton onClick={() => onUpdatePrefs(localPrefs)} variant="accent" className="px-10">Save Profile</NeonButton>
@@ -1517,14 +1152,14 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
         </GlassCard>
 
         <div className="space-y-8">
-          <GlassCard className="p-8 space-y-6">
-            <h3 className="text-xl font-bold text-white">Your Progress</h3>
+          <GlassCard className="p-6 space-y-6">
+            <h3 className="text-lg sm:text-xl font-bold theme-heading">Your Progress</h3>
             <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-bold text-zinc-400">Level {stats.level}</span>
                 <span className="text-sm font-bold text-zinc-400">{stats.xp % 200}/200 XP</span>
               </div>
-              <div className="h-3 bg-zinc-950 rounded-full overflow-hidden p-0.5 border border-white/5">
+              <div className="h-3 glass-soft rounded-full overflow-hidden p-0.5">
                 <motion.div 
                   initial={{ width: 0 }}
                   animate={{ width: `${(stats.xp % 200) / 2}%` }}
@@ -1532,20 +1167,20 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
-                <div className="p-4 rounded-2xl bg-zinc-950 border border-white/5 text-center">
-                  <p className="text-2xl font-black text-white">{stats.xp / 50}</p>
+                <div className="p-4 rounded-2xl glass-soft text-center">
+                  <p className="text-xl sm:text-2xl font-black theme-heading">{stats.xp / 50}</p>
                   <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">Actions Taken</p>
                 </div>
-                <div className="p-4 rounded-2xl bg-zinc-950 border border-white/5 text-center">
-                  <p className="text-2xl font-black text-white">{stats.xp} XP</p>
+                <div className="p-4 rounded-2xl glass-soft text-center">
+                  <p className="text-xl sm:text-2xl font-black theme-heading">{stats.xp} XP</p>
                   <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">Total Score</p>
                 </div>
               </div>
             </div>
           </GlassCard>
 
-          <GlassCard className="p-8 space-y-6">
-            <h3 className="text-xl font-bold text-white">Badges Earned</h3>
+          <GlassCard className="p-6 space-y-6">
+            <h3 className="text-lg sm:text-xl font-bold theme-heading">Badges Earned</h3>
             {stats.badges && stats.badges.length > 0 ? (
               <div className="grid grid-cols-2 gap-3">
                 {stats.badges.map((badge) => (
@@ -1559,10 +1194,10 @@ const Profile = ({ stats, userPrefs, onUpdatePrefs }: { stats: UserStats, userPr
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center py-10 text-center space-y-4">
-                <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center">
+                <div className="w-16 h-16 rounded-full glass-soft flex items-center justify-center">
                   <Award className="w-8 h-8 text-zinc-700" />
                 </div>
-                <p className="text-zinc-500 text-sm font-medium">Start using IntelliSheet to earn badges!</p>
+                <p className="theme-subtext text-sm font-medium">Start using IntelliSheet to earn badges!</p>
               </div>
             )}
           </GlassCard>
@@ -1594,7 +1229,7 @@ const SubjectChapterGrid = ({ subjects, selectedChapters, onToggle }: { subjects
           <input 
             type="text" 
             placeholder="Search chapters..." 
-            className="theme-input pl-10 py-2 text-sm"
+            className="theme-input !pl-10 !py-2 text-sm"
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
@@ -1609,7 +1244,7 @@ const SubjectChapterGrid = ({ subjects, selectedChapters, onToggle }: { subjects
                 "w-full flex items-center justify-between p-4 rounded-2xl transition-all border",
                 expandedSubject === subject.name 
                   ? "border-purple-500/50 bg-purple-500/5" 
-                  : theme === 'dark' ? "bg-zinc-950/50 border-white/5 hover:border-white/10" : "bg-white border-black/5 hover:border-black/10 shadow-sm"
+                  : "glass-soft border-transparent hover:border-cyan-400/35"
               )}
             >
               <div className="flex items-center gap-4">
@@ -1622,7 +1257,7 @@ const SubjectChapterGrid = ({ subjects, selectedChapters, onToggle }: { subjects
                 <span className={cn("font-bold", theme === 'dark' ? "text-white" : "text-zinc-900")}>{subject.name}</span>
               </div>
               <div className="flex items-center gap-3">
-                <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
+                <span className="field-label">
                   {subject.chapters.filter((c: string) => selectedChapters.includes(c)).length} chapters selected
                 </span>
                 {expandedSubject === subject.name ? <ChevronLeft className="w-4 h-4 -rotate-90" /> : <ChevronRight className="w-4 h-4 rotate-90" />}
@@ -1645,7 +1280,7 @@ const SubjectChapterGrid = ({ subjects, selectedChapters, onToggle }: { subjects
                         "flex items-center gap-3 p-3 rounded-xl border transition-all text-left",
                         selectedChapters.includes(chapter) 
                           ? "bg-purple-500/10 border-purple-500/50 text-cyan-400" 
-                          : theme === 'dark' ? "bg-zinc-950 border-white/5 text-zinc-500 hover:border-white/10" : "bg-white border-black/5 text-zinc-500 hover:border-black/10"
+                          : "glass-soft border-transparent text-zinc-500 hover:border-cyan-400/35"
                       )}
                     >
                       <div className={cn(
@@ -1680,7 +1315,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
   });
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
 
-  const subjects = getAcademicSubjects(form.country, form.board, form.grade);
+  const subjects = syllabusSubjects(userPrefs, getAcademicSubjects(form.country, form.board, form.grade));
 
   useEffect(() => {
     setSelectedChapters([]);
@@ -1718,14 +1353,14 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
 
   return (
     <div className="space-y-12">
-      <GlassCard className="p-10 space-y-10">
+      <GlassCard className="p-6 sm:p-10 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">Academic Notes Generator</h2>
           <p className="theme-subtext">Choose country, board, and topics for your notes</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -1734,7 +1369,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
         <FallbackNotice isFallback={isAcademicFallback(form.country, form.board, form.grade)} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Country *</label>
+            <label className="field-label">Country *</label>
             <select 
               value={form.country} 
               onChange={e => setForm({...form, country: e.target.value})}
@@ -1745,7 +1380,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
+            <label className="field-label">
               {form.grade === 'Undergraduate' ? 'Undergraduate Course' : 'Board'}
             </label>
             <select 
@@ -1761,7 +1396,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Grade</label>
+            <label className="field-label">Grade</label>
             <select 
               value={form.grade} 
               onChange={e => setForm({...form, grade: e.target.value})}
@@ -1786,7 +1421,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
 
       {result && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <GlassCard className="p-10 lg:p-16">
+          <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <MarkdownRenderer content={result} />
           </GlassCard>
         </motion.div>
@@ -1806,7 +1441,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
   });
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
 
-  const subjects = getCompetitiveSubjects(form.country, form.exam);
+  const subjects = syllabusSubjects(userPrefs, getCompetitiveSubjects(form.country, form.exam));
 
   useEffect(() => {
     setSelectedChapters([]);
@@ -1845,14 +1480,14 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
   return (
     <div className="space-y-12">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <GlassCard className="p-10 space-y-10">
+        <GlassCard className="p-6 sm:p-10 space-y-10">
           <div className="space-y-4">
             <h2 className="text-3xl theme-heading">Select Your Exam</h2>
             <p className="theme-subtext">Choose your exam and target year</p>
           </div>
 
           {error && (
-            <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+            <div className="alert alert-error">
               <AlertTriangle className="w-5 h-5 flex-shrink-0" />
               <p className="text-sm">{error}</p>
             </div>
@@ -1862,7 +1497,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Country *</label>
+              <label className="field-label">Country *</label>
               <select 
                 value={form.country} 
                 onChange={e => setForm({...form, country: e.target.value})}
@@ -1873,7 +1508,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Exam *</label>
+              <label className="field-label">Exam *</label>
               <select 
                 value={form.exam} 
                 onChange={e => setForm({...form, exam: e.target.value})}
@@ -1884,7 +1519,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Target Year</label>
+              <label className="field-label">Target Year</label>
               <select 
                 value={form.year} 
                 onChange={e => setForm({...form, year: e.target.value})}
@@ -1917,7 +1552,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
           </NeonButton>
         </GlassCard>
 
-        <GlassCard className="p-10 space-y-6">
+        <GlassCard className="p-6 sm:p-10 space-y-6">
           <div className="space-y-2">
             <h2 className="text-2xl theme-heading">Generated Notes</h2>
             <p className="theme-subtext text-sm">Your advanced study material will appear here</p>
@@ -1928,10 +1563,10 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center py-24 text-center space-y-4">
-              <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center">
+              <div className="w-16 h-16 rounded-full glass-soft flex items-center justify-center">
                 <Sparkles className="w-8 h-8 text-zinc-700" />
               </div>
-              <p className="text-zinc-500 text-sm font-medium">Select exam parameters and click Generate Notes to begin</p>
+              <p className="theme-subtext text-sm font-medium">Select exam parameters and click Generate Notes to begin</p>
             </div>
           )}
         </GlassCard>
@@ -1953,7 +1588,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
 
   const subjects = form.type === 'academic' 
-    ? getAcademicSubjects(form.country, form.board, form.grade)
+    ? syllabusSubjects(userPrefs, getAcademicSubjects(form.country, form.board, form.grade))
     : getCompetitiveSubjects(form.country, form.board);
 
   useEffect(() => {
@@ -1992,14 +1627,14 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
 
   return (
     <div className="space-y-12">
-      <GlassCard className="p-10 space-y-10">
+      <GlassCard className="p-6 sm:p-10 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">Formula Sheet Generator</h2>
           <p className="theme-subtext">Choose type and topics for your formula sheet</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -2014,7 +1649,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
           <h3 className="text-sm theme-heading">Select Your Configuration</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Type *</label>
+              <label className="field-label">Type *</label>
               <select 
                 value={form.type} 
                 onChange={e => setForm({...form, type: e.target.value as any})}
@@ -2025,7 +1660,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Country *</label>
+              <label className="field-label">Country *</label>
               <select 
                 value={form.country} 
                 onChange={e => setForm({...form, country: e.target.value})}
@@ -2036,7 +1671,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">{form.type === 'academic' ? (form.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
+              <label className="field-label">{form.type === 'academic' ? (form.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
               <select 
                 value={form.board} 
                 onChange={e => setForm({...form, board: e.target.value})}
@@ -2054,7 +1689,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
             </div>
             {form.type === 'academic' && (
               <div className="space-y-2">
-                <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Grade</label>
+                <label className="field-label">Grade</label>
                 <select 
                   value={form.grade} 
                   onChange={e => setForm({...form, grade: e.target.value})}
@@ -2081,7 +1716,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
 
       {result && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <GlassCard className="p-10 lg:p-16">
+          <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <MarkdownRenderer content={result} />
           </GlassCard>
         </motion.div>
@@ -2109,7 +1744,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
 
   const subjects = form.mode === 'academic' 
-    ? getAcademicSubjects(userPrefs.country, form.exam, userPrefs.grade)
+    ? syllabusSubjects(userPrefs, getAcademicSubjects(userPrefs.country, form.exam, userPrefs.grade))
     : getCompetitiveSubjects(userPrefs.country, form.exam);
 
   useEffect(() => {
@@ -2194,18 +1829,18 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
   if (testData && !isFinished) {
     return (
       <div className="space-y-8">
-        <div className="flex items-center justify-between bg-black/40 backdrop-blur-xl p-6 rounded-3xl border border-white/5 sticky top-0 z-20">
+        <div className="glass p-4 sm:p-5 rounded-3xl flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-6">
             {form.timeLimit > 0 && (
               <>
-                <div className="flex items-center gap-3 px-6 py-3 bg-zinc-900/50 rounded-2xl border border-white/5">
+                <div className="flex items-center gap-3 px-4 sm:px-6 py-3 glass-soft rounded-2xl">
                   <Timer className="w-5 h-5 text-cyan-400" />
-                  <span className="font-mono text-2xl font-black text-white tracking-wider">{formatTime(timeLeft)}</span>
+                  <span className="font-mono text-xl sm:text-2xl font-black theme-heading tracking-wider">{formatTime(timeLeft)}</span>
                 </div>
                 <div className="h-8 w-px bg-white/5" />
               </>
             )}
-            <div className="text-zinc-500 font-bold text-sm uppercase tracking-widest">
+            <div className="theme-subtext font-bold text-sm uppercase tracking-widest">
               Question <span className="text-white">{currentQuestion + 1}</span> / {testData.length}
             </div>
           </div>
@@ -2214,7 +1849,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           <div className="lg:col-span-3 space-y-8">
-            <GlassCard className="p-10 lg:p-16 min-h-[400px] flex flex-col justify-center">
+            <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 min-h-[400px] flex flex-col justify-center">
               <motion.div
                 key={currentQuestion}
                 initial={{ opacity: 0, x: 20 }}
@@ -2231,7 +1866,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
                         "group w-full text-left p-6 rounded-2xl border transition-all duration-300 flex items-center gap-6",
                         answers[currentQuestion] === opt 
                           ? "bg-cyan-500/10 border-cyan-500/50 text-white shadow-[0_0_20px_rgba(6,182,212,0.1)]" 
-                          : "bg-zinc-950/50 border-white/5 text-zinc-400 hover:border-white/20 hover:bg-zinc-900/50"
+                          : "glass-soft border-transparent text-zinc-400 hover:border-cyan-400/40"
                       )}
                     >
                       <div className={cn(
@@ -2283,7 +1918,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
                       "w-full aspect-square rounded-xl border flex items-center justify-center text-sm font-black transition-all",
                       currentQuestion === idx ? "border-cyan-500 bg-cyan-500/20 text-white shadow-[0_0_15px_rgba(6,182,212,0.2)]" :
                       answers[idx] ? "border-green-500/30 bg-green-500/10 text-green-400" :
-                      "border-white/5 bg-zinc-950/50 text-zinc-600 hover:border-white/20"
+                      "glass-soft border-transparent text-zinc-500 hover:border-cyan-400/35"
                     )}
                   >
                     {idx + 1}
@@ -2302,26 +1937,26 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
     const percentage = (score / testData.length) * 100;
     return (
       <div className="space-y-12 max-w-5xl mx-auto">
-        <GlassCard className="p-16 text-center relative overflow-hidden">
+        <GlassCard className="p-6 sm:p-16 text-center relative overflow-hidden">
           <div className="absolute inset-0 bg-gradient-to-b from-cyan-500/10 to-transparent opacity-50" />
           <div className="relative z-10 space-y-8">
             <div className="inline-flex items-center justify-center w-32 h-32 rounded-full bg-cyan-500/10 border-4 border-cyan-500/20 shadow-[0_0_50px_rgba(6,182,212,0.2)]">
               <Trophy className="w-16 h-16 text-cyan-400" />
             </div>
             <div className="space-y-2">
-              <h2 className="text-5xl font-black tracking-tighter text-white">Test Results</h2>
+              <h2 className="text-3xl sm:text-5xl font-black tracking-tighter theme-heading">Test Results</h2>
               <p className="text-zinc-500 font-bold uppercase tracking-[0.3em]">Performance Analysis</p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8 max-w-2xl mx-auto">
-              <div className="p-6 rounded-3xl bg-white/5 border border-white/5">
-                <p className="text-3xl font-black text-white">{score}/{testData.length}</p>
+              <div className="p-6 rounded-3xl glass-soft">
+                <p className="text-2xl sm:text-3xl theme-heading">{score}/{testData.length}</p>
                 <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">Score</p>
               </div>
-              <div className="p-6 rounded-3xl bg-white/5 border border-white/5">
+              <div className="p-6 rounded-3xl glass-soft">
                 <p className="text-3xl font-black text-cyan-400">{percentage}%</p>
                 <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">Accuracy</p>
               </div>
-              <div className="p-6 rounded-3xl bg-white/5 border border-white/5">
+              <div className="p-6 rounded-3xl glass-soft">
                 <p className="text-3xl font-black text-purple-400">Level Up!</p>
                 <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">+50 XP</p>
               </div>
@@ -2337,7 +1972,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
           <h3 className="text-2xl font-bold tracking-tight px-2">Detailed Review</h3>
           <div className="grid grid-cols-1 gap-6">
             {testData.map((q: any, idx: number) => (
-              <GlassCard key={idx} className="p-8 lg:p-10 group">
+              <GlassCard key={idx} className="p-6 lg:p-6 sm:p-10 group">
                 <div className="flex items-start justify-between gap-8">
                   <div className="space-y-6 flex-1">
                     <div className="flex items-center gap-3">
@@ -2349,7 +1984,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
                         {answers[idx] === q.correctAnswer ? 'Correct' : 'Incorrect'}
                       </div>
                     </div>
-                    <p className="text-xl font-bold text-white leading-relaxed">{q.question}</p>
+                    <p className="text-lg sm:text-xl font-bold theme-heading leading-relaxed">{q.question}</p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className={cn(
                         "p-4 rounded-2xl border flex items-center gap-4",
@@ -2365,8 +2000,8 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
                         <span className="text-sm font-bold">Correct: {q.correctAnswer}</span>
                       </div>
                     </div>
-                    <div className="p-6 bg-zinc-950/50 rounded-2xl border border-white/5">
-                      <p className="text-sm text-zinc-400 leading-relaxed"><strong className="text-white font-bold block mb-2">AI Explanation:</strong> {q.explanation}</p>
+                    <div className="p-6 glass-soft rounded-2xl">
+                      <p className="text-sm theme-subtext leading-relaxed"><strong className="text-white font-bold block mb-2">AI Explanation:</strong> {q.explanation}</p>
                     </div>
                   </div>
                 </div>
@@ -2380,14 +2015,14 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
 
   return (
     <div className="max-w-4xl mx-auto">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">Test Configuration</h2>
           <p className="theme-subtext">Configure your timed assessment</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -2401,7 +2036,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
         <div className="space-y-8">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Mode *</label>
+              <label className="field-label">Mode *</label>
               <select 
                 value={form.mode} 
                 onChange={e => setForm({...form, mode: e.target.value as any})}
@@ -2412,7 +2047,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">{form.mode === 'academic' ? (userPrefs.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
+              <label className="field-label">{form.mode === 'academic' ? (userPrefs.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
               <select 
                 value={form.exam} 
                 onChange={e => setForm({...form, exam: e.target.value})}
@@ -2439,7 +2074,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Test Type</label>
+            <label className="field-label">Test Type</label>
             <select 
               value={form.testType} 
               onChange={e => setForm({...form, testType: e.target.value})}
@@ -2450,7 +2085,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Difficulty</label>
+            <label className="field-label">Difficulty</label>
             <select 
               value={form.difficulty} 
               onChange={e => setForm({...form, difficulty: e.target.value})}
@@ -2462,11 +2097,11 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Questions</label>
+            <label className="field-label">Questions</label>
             <select 
               value={form.numQuestions} 
               onChange={e => setForm({...form, numQuestions: parseInt(e.target.value)})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+              className="theme-input"
             >
               <option value="5">5</option>
               <option value="10">10</option>
@@ -2476,11 +2111,11 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Time Limit</label>
+            <label className="field-label">Time Limit</label>
             <select 
               value={form.timeLimit} 
               onChange={e => setForm({...form, timeLimit: parseInt(e.target.value)})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+              className="theme-input"
             >
               <option value="10">10 mins</option>
               <option value="20">20 mins</option>
@@ -2514,7 +2149,7 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
 
   const subjects = form.mode === 'academic' 
-    ? getAcademicSubjects(userPrefs.country, form.exam, userPrefs.grade)
+    ? syllabusSubjects(userPrefs, getAcademicSubjects(userPrefs.country, form.exam, userPrefs.grade))
     : getCompetitiveSubjects(userPrefs.country, form.exam);
 
   useEffect(() => {
@@ -2571,22 +2206,22 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
     const q = practiceData[currentQuestion];
     return (
       <div className="max-w-4xl mx-auto space-y-8">
-        <div className="flex items-center justify-between bg-black/40 backdrop-blur-xl p-6 rounded-3xl border border-white/5">
+        <div className="glass p-4 sm:p-5 rounded-3xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-6">
             <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 flex items-center justify-center">
               <ListChecks className="w-6 h-6 text-cyan-400" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-white">Practice Session</h2>
-              <p className="text-xs text-zinc-500 font-bold uppercase tracking-widest">Practice with instant feedback</p>
+              <h2 className="text-lg sm:text-xl font-bold theme-heading">Practice Session</h2>
+              <p className="text-xs theme-subtext font-bold uppercase tracking-widest">Practice with instant feedback</p>
             </div>
           </div>
-          <div className="text-zinc-500 font-bold text-sm uppercase tracking-widest">
+          <div className="theme-subtext font-bold text-sm uppercase tracking-widest">
             Question <span className="text-white">{currentQuestion + 1}</span> / {practiceData.length}
           </div>
         </div>
 
-        <GlassCard className="p-10 lg:p-16 min-h-[400px] flex flex-col justify-center">
+        <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 min-h-[400px] flex flex-col justify-center">
           <motion.div
             key={currentQuestion}
             initial={{ opacity: 0, x: 20 }}
@@ -2607,7 +2242,7 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
                     "group w-full text-left p-6 rounded-2xl border transition-all duration-300 flex items-center gap-6",
                     answers[currentQuestion] === opt 
                       ? (opt === q.correctAnswer ? "bg-green-500/10 border-green-500/50 text-green-400" : "bg-red-500/10 border-red-500/50 text-red-400")
-                      : (answers[currentQuestion] && opt === q.correctAnswer ? "bg-green-500/10 border-green-500/50 text-green-400" : "bg-zinc-950/50 border-white/5 text-zinc-400 hover:border-white/20")
+                      : (answers[currentQuestion] && opt === q.correctAnswer ? "bg-green-500/10 border-green-500/50 text-green-400" : "glass-soft border-transparent text-zinc-400 hover:border-cyan-400/40")
                   )}
                 >
                   <div className={cn(
@@ -2627,13 +2262,13 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
               <motion.div 
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="p-8 bg-zinc-950/50 rounded-3xl border border-white/5 space-y-4"
+                className="p-6 glass-soft rounded-3xl space-y-4"
               >
                 <div className="flex items-center gap-3">
                   <Sparkles className="w-5 h-5 text-cyan-400" />
                   <h4 className="font-black text-white uppercase tracking-widest text-xs">AI Explanation</h4>
                 </div>
-                <p className="text-zinc-400 leading-relaxed">{q.explanation}</p>
+                <p className="theme-subtext leading-relaxed">{q.explanation}</p>
               </motion.div>
             )}
           </motion.div>
@@ -2676,14 +2311,14 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
 
   return (
     <div className="max-w-4xl mx-auto">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
-          <h2 className="text-3xl font-black text-white">Practice Configuration</h2>
-          <p className="text-zinc-500 font-medium">Practice with instant feedback and step-by-step solutions</p>
+          <h2 className="text-2xl sm:text-3xl theme-heading">Practice Configuration</h2>
+          <p className="theme-subtext">Practice with instant feedback and step-by-step solutions</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -2697,22 +2332,22 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
         <div className="space-y-8">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Mode *</label>
+              <label className="field-label">Mode *</label>
               <select 
                 value={form.mode} 
                 onChange={e => setForm({...form, mode: e.target.value as any})}
-                className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+                className="theme-input"
               >
                 <option value="academic">Academic</option>
                 <option value="competitive">Competitive</option>
               </select>
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">{form.mode === 'academic' ? (userPrefs.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
+              <label className="field-label">{form.mode === 'academic' ? (userPrefs.grade === 'Undergraduate' ? 'Course' : 'Board') : 'Exam'}</label>
               <select 
                 value={form.exam} 
                 onChange={e => setForm({...form, exam: e.target.value})}
-                className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+                className="theme-input"
               >
                 <option value="">Select Option</option>
                 {form.mode === 'competitive' 
@@ -2735,11 +2370,11 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Questions</label>
+            <label className="field-label">Questions</label>
             <select 
               value={form.numQuestions} 
               onChange={e => setForm({...form, numQuestions: parseInt(e.target.value)})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+              className="theme-input"
             >
               <option value="5">5</option>
               <option value="10">10</option>
@@ -2749,11 +2384,11 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Difficulty</label>
+            <label className="field-label">Difficulty</label>
             <select 
               value={form.difficulty} 
               onChange={e => setForm({...form, difficulty: e.target.value})}
-              className="w-full bg-zinc-950 border border-white/5 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-purple-500/50 appearance-none"
+              className="theme-input"
             >
               <option>Easy</option>
               <option>Medium</option>
@@ -2831,22 +2466,22 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
   return (
     <div className="max-w-5xl mx-auto space-y-12">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">One-Shot Video Finder</h2>
           <p className="theme-subtext">Find the best educational content for any topic</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
         )}
 
         <div className="space-y-4">
-          <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Topic or Syllabus</label>
-          <div className="flex gap-4">
+          <label className="field-label">Topic or Syllabus</label>
+          <div className="flex flex-col sm:flex-row gap-3">
             <input 
               type="text" 
               placeholder="e.g. Complete Organic Chemistry in one shot"
@@ -2854,7 +2489,7 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
               onChange={e => setSyllabus(e.target.value)}
               className="theme-input flex-1"
             />
-            <NeonButton onClick={handleSearch} disabled={loading || !syllabus} className="px-10">
+            <NeonButton onClick={handleSearch} disabled={loading || !syllabus} className="w-full sm:w-auto px-8">
               {loading ? <Loader message="Searching..." /> : <><Youtube className="w-6 h-6" /> Find Videos</>}
             </NeonButton>
           </div>
@@ -2885,7 +2520,7 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
                 <div className="p-6 space-y-3">
                   <h3 className="font-bold text-white line-clamp-2 group-hover:text-purple-400 transition-colors">{video.title}</h3>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-zinc-500 font-medium">{video.channel}</span>
+                    <span className="text-xs theme-subtext">{video.channel}</span>
                     <a href={video.link} target="_blank" rel="noopener noreferrer" className="text-[10px] font-black text-purple-400 uppercase tracking-widest hover:text-purple-300 transition-colors">Watch Now</a>
                   </div>
                 </div>
@@ -2934,21 +2569,21 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
   return (
     <div className="max-w-5xl mx-auto space-y-12">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">AI Researcher</h2>
           <p className="theme-subtext">Deep-dive into any academic topic with comprehensive AI research (Powered by Google Search)</p>
         </div>
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
         )}
         <div className="space-y-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Research Topic</label>
-            <div className="flex gap-4">
+            <label className="field-label">Research Topic</label>
+            <div className="flex flex-col sm:flex-row gap-3">
               <input 
                 type="text" 
                 placeholder="e.g. Quantum Entanglement in Computing"
@@ -2956,7 +2591,7 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
                 onChange={e => setTopic(e.target.value)}
                 className="theme-input flex-1"
               />
-              <NeonButton onClick={handleResearch} disabled={loading || !topic} className="px-10">
+              <NeonButton onClick={handleResearch} disabled={loading || !topic} className="w-full sm:w-auto px-8">
                 {loading ? <Loader message="Researching..." /> : <><Search className="w-6 h-6" /> Start Research</>}
               </NeonButton>
             </div>
@@ -2966,12 +2601,12 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
       {result && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <GlassCard className="p-10 lg:p-16">
+          <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <div className="flex items-center gap-4 mb-12 pb-8 border-b border-white/5">
               <div className="w-14 h-14 rounded-2xl bg-cyan-500/10 flex items-center justify-center">
                 <Search className="w-8 h-8 text-cyan-400" />
               </div>
-              <h2 className="text-2xl font-black text-white">Research Report: {topic}</h2>
+              <h2 className="text-xl sm:text-2xl font-black theme-heading">Research Report: {topic}</h2>
             </div>
             <MarkdownRenderer content={result} />
           </GlassCard>
@@ -2987,19 +2622,19 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
   if (selectedItem) {
     return (
       <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in zoom-in-95 duration-300">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between no-print">
           <NeonButton variant="secondary" onClick={() => setSelectedItem(null)} className="px-6">
             <ChevronLeft className="w-5 h-5 mr-2" /> Back to History
           </NeonButton>
-          <div className="text-xl font-bold text-white">{selectedItem.title}</div>
+          <div className="text-lg sm:text-xl font-bold theme-heading">{selectedItem.title}</div>
         </div>
-        <GlassCard className="p-8">
+        <GlassCard className="p-6">
           {selectedItem.data?.content || selectedItem.data?.result ? (
             <MarkdownRenderer content={selectedItem.data.content || selectedItem.data.result} />
           ) : selectedItem.data?.cards ? (
              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                {selectedItem.data.cards.map((c: any, i: number) => (
-                 <div key={i} className="p-6 border border-white/10 rounded-2xl bg-zinc-900/50 space-y-4">
+                 <div key={i} className="p-6 rounded-2xl glass-soft space-y-4">
                    <div className="font-bold text-cyan-400">Front:</div>
                    <MarkdownRenderer content={c.front} />
                    <div className="w-full h-px bg-white/10" />
@@ -3011,7 +2646,7 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
           ) : selectedItem.data?.testData || selectedItem.data?.practiceData ? (
              <div className="space-y-8">
                {selectedItem.data.score !== undefined && (
-                 <div className="p-6 bg-cyan-900/20 text-cyan-200 border border-cyan-500/30 rounded-2xl text-xl font-bold flex items-center justify-between">
+                 <div className="p-5 glass-soft rounded-2xl text-lg sm:text-xl font-bold flex items-center justify-between text-cyan-600 dark:text-cyan-300">
                    <span>Final Score</span>
                    <span>{selectedItem.data.score} / {(selectedItem.data.testData || selectedItem.data.practiceData).length}</span>
                  </div>
@@ -3019,14 +2654,14 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
                {(selectedItem.data.testData || selectedItem.data.practiceData).map((q: any, i: number) => {
                  const userAnswer = selectedItem.data.answers?.[i];
                  return (
-                   <div key={i} className="p-6 border border-white/10 rounded-2xl bg-zinc-900/50 space-y-4">
+                   <div key={i} className="p-6 rounded-2xl glass-soft space-y-4">
                      <div className="font-bold text-white"><MarkdownRenderer content={q.question} /></div>
                      <div className="grid grid-cols-1 gap-2">
                        {q.options.map((opt: string, j: number) => {
                          const isCorrect = opt === q.correctAnswer;
                          const isSelected = opt === userAnswer;
                          
-                         let borderClass = "border-white/5 bg-zinc-950";
+                         let borderClass = "glass-soft border-transparent";
                          if (isCorrect) borderClass = "border-green-500/50 bg-green-500/10 text-green-200";
                          else if (isSelected) borderClass = "border-red-500/50 bg-red-500/10 text-red-200";
 
@@ -3038,7 +2673,7 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
                          );
                        })}
                      </div>
-                     <div className="p-4 bg-cyan-900/20 text-cyan-200 rounded-xl mt-4 text-sm whitespace-pre-wrap"><MarkdownRenderer content={q.explanation} /></div>
+                     <div className="p-4 glass-soft rounded-xl mt-4 text-sm whitespace-pre-wrap"><MarkdownRenderer content={q.explanation} /></div>
                    </div>
                  );
                })}
@@ -3068,11 +2703,11 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
     <div className="max-w-5xl mx-auto space-y-8">
       <div className="grid grid-cols-1 gap-4">
         {history.length === 0 ? (
-          <GlassCard className="p-16 text-center space-y-4">
-            <div className="w-16 h-16 rounded-full bg-zinc-900 flex items-center justify-center mx-auto">
+          <GlassCard className="p-6 sm:p-16 text-center space-y-4">
+            <div className="w-16 h-16 rounded-full glass-soft flex items-center justify-center mx-auto">
               <Clock className="w-8 h-8 text-zinc-500" />
             </div>
-            <h3 className="text-xl font-bold text-white">No history yet</h3>
+            <h3 className="text-lg sm:text-xl font-bold theme-heading">No history yet</h3>
             <p className="text-zinc-500">Your generated materials will appear here.</p>
           </GlassCard>
         ) : (
@@ -3080,16 +2715,24 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
             <motion.div key={item.id} layout>
               <GlassCard 
                 className="p-6 hover:border-cyan-500/30 cursor-pointer transition-all group"
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelectedItem(item)}
+                onKeyDown={(e: React.KeyboardEvent) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedItem(item);
+                  }
+                }}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-6">
-                    <div className="w-12 h-12 rounded-xl bg-white/5 flex items-center justify-center group-hover:bg-cyan-500/10 transition-colors">
+                    <div className="w-12 h-12 rounded-xl glass-soft flex items-center justify-center group-hover:bg-cyan-500/10 transition-colors">
                       <History className="w-6 h-6 text-zinc-400 group-hover:text-cyan-400" />
                     </div>
                     <div>
                       <h4 className="font-bold text-white group-hover:text-cyan-400 transition-colors">{item.title}</h4>
-                      <p className="text-xs text-zinc-500 font-bold uppercase tracking-widest mt-1">{item.module} • {new Date(item.timestamp).toLocaleDateString()}</p>
+                      <p className="text-xs theme-subtext font-bold uppercase tracking-widest mt-1">{item.module} • {new Date(item.timestamp).toLocaleDateString()}</p>
                     </div>
                   </div>
                   <ChevronRight className="w-5 h-5 text-zinc-600 group-hover:text-cyan-400 transition-all group-hover:translate-x-1" />
@@ -3147,7 +2790,7 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
     return (
       <div className="max-w-2xl mx-auto space-y-12">
         <div className="flex justify-between items-center">
-          <div className="text-zinc-500 font-bold text-xs uppercase tracking-widest">Card {currentIdx + 1} of {cards.length}</div>
+          <div className="theme-subtext font-bold text-xs uppercase tracking-widest">Card {currentIdx + 1} of {cards.length}</div>
           <NeonButton variant="secondary" onClick={() => setCards(null)} className="px-6">New Set</NeonButton>
         </div>
 
@@ -3162,26 +2805,26 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
           >
             {/* Front */}
             <div className="absolute inset-0 backface-hidden">
-              <GlassCard className="w-full h-full flex items-center justify-center p-12 text-center border-2 border-cyan-500/20">
+              <GlassCard className="w-full h-full flex items-center justify-center p-6 sm:p-12 text-center border-2 border-cyan-500/20">
                 <div className="space-y-6">
                   <div className="w-12 h-12 rounded-full bg-cyan-500/10 flex items-center justify-center mx-auto">
                     <Sparkles className="w-6 h-6 text-cyan-400" />
                   </div>
-                  <h3 className="text-3xl font-black text-white leading-tight">{card.front}</h3>
-                  <p className="text-zinc-500 font-bold uppercase tracking-widest text-[10px]">Click to flip</p>
+                  <h3 className="text-2xl sm:text-3xl theme-heading leading-tight">{card.front}</h3>
+                  <p className="theme-subtext font-bold uppercase tracking-widest text-[10px]">Click to flip</p>
                 </div>
               </GlassCard>
             </div>
 
             {/* Back */}
             <div className="absolute inset-0 backface-hidden rotate-y-180">
-              <GlassCard className="w-full h-full flex items-center justify-center p-12 text-center border-2 border-purple-500/20 bg-purple-500/5">
+              <GlassCard className="w-full h-full flex items-center justify-center p-6 sm:p-12 text-center border-2 border-purple-500/20 bg-purple-500/5">
                 <div className="space-y-6">
                   <div className="w-12 h-12 rounded-full bg-purple-500/10 flex items-center justify-center mx-auto">
                     <Zap className="w-6 h-6 text-purple-400" />
                   </div>
                   <p className="text-2xl font-medium text-zinc-200 leading-relaxed">{card.back}</p>
-                  <p className="text-zinc-500 font-bold uppercase tracking-widest text-[10px]">Click to flip back</p>
+                  <p className="theme-subtext font-bold uppercase tracking-widest text-[10px]">Click to flip back</p>
                 </div>
               </GlassCard>
             </div>
@@ -3192,14 +2835,14 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
           <button 
             onClick={(e) => { e.stopPropagation(); setCurrentIdx(prev => Math.max(0, prev - 1)); setIsFlipped(false); }}
             disabled={currentIdx === 0}
-            className="p-4 rounded-full bg-white/5 border border-white/10 text-zinc-400 hover:text-white disabled:opacity-30 transition-all"
+            className="btn-glass btn-secondary !p-3.5 !rounded-full disabled:opacity-30"
           >
             <ChevronLeft className="w-8 h-8" />
           </button>
           <button 
             onClick={(e) => { e.stopPropagation(); setCurrentIdx(prev => Math.min(cards.length - 1, prev + 1)); setIsFlipped(false); }}
             disabled={currentIdx === cards.length - 1}
-            className="p-4 rounded-full bg-white/5 border border-white/10 text-zinc-400 hover:text-white disabled:opacity-30 transition-all"
+            className="btn-glass btn-secondary !p-3.5 !rounded-full disabled:opacity-30"
           >
             <ChevronRight className="w-8 h-8" />
           </button>
@@ -3210,14 +2853,14 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
   return (
     <div className="max-w-2xl mx-auto">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">AI Flashcards</h2>
           <p className="theme-subtext">Generate interactive flashcards for active recall</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -3225,7 +2868,7 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
         <div className="space-y-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Topic or Chapter</label>
+            <label className="field-label">Topic or Chapter</label>
             <input 
               type="text" 
               placeholder="e.g. Periodic Table Trends"
@@ -3248,7 +2891,7 @@ const ProfileView = ({ stats }: { stats: UserStats }) => {
   return (
     <div className="max-w-5xl mx-auto space-y-12">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <GlassCard className="lg:col-span-1 p-10 flex flex-col items-center text-center space-y-6">
+        <GlassCard className="lg:col-span-1 p-6 sm:p-10 flex flex-col items-center text-center space-y-6">
           <div className="relative">
             <div className="w-32 h-32 rounded-full border-4 border-cyan-500/20 p-1">
               <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Felix" alt="Avatar" className="w-full h-full rounded-full bg-zinc-800" />
@@ -3258,15 +2901,15 @@ const ProfileView = ({ stats }: { stats: UserStats }) => {
             </div>
           </div>
           <div>
-            <h3 className="text-2xl font-black text-white">Guest User</h3>
-            <p className="text-zinc-500 font-bold uppercase tracking-widest text-xs mt-1">Level {stats.level} Scholar</p>
+            <h3 className="text-xl sm:text-2xl font-black theme-heading">Guest User</h3>
+            <p className="theme-subtext font-bold uppercase tracking-widest text-xs mt-1">Level {stats.level} Scholar</p>
           </div>
           <div className="w-full space-y-2">
             <div className="flex justify-between text-[10px] font-black text-zinc-500 uppercase tracking-widest">
               <span>XP Progress</span>
               <span>{stats.xp} / {stats.level * 200}</span>
             </div>
-            <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
+                          <div className="h-2 glass-soft rounded-full overflow-hidden">
               <motion.div 
                 initial={{ width: 0 }}
                 animate={{ width: `${(stats.xp / (stats.level * 200)) * 100}%` }}
@@ -3277,7 +2920,7 @@ const ProfileView = ({ stats }: { stats: UserStats }) => {
         </GlassCard>
 
         <div className="lg:col-span-2 space-y-8">
-          <GlassCard className="p-10 space-y-8">
+          <GlassCard className="p-6 sm:p-10 space-y-8">
             <h4 className="text-sm font-black text-white uppercase tracking-[0.2em]">Achievements & Badges</h4>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-6">
               {stats.badges.map((badge, idx) => (
@@ -3288,25 +2931,25 @@ const ProfileView = ({ stats }: { stats: UserStats }) => {
                   <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest text-center">{badge}</span>
                 </div>
               ))}
-              <div className="flex flex-col items-center gap-3 p-4 rounded-2xl border border-dashed border-white/10 opacity-50">
-                <div className="w-12 h-12 rounded-full bg-zinc-900 flex items-center justify-center">
+              <div className="flex flex-col items-center gap-3 p-4 rounded-2xl border border-dashed border-white/10 opacity-60">
+                <div className="w-12 h-12 rounded-full glass-soft flex items-center justify-center">
                   <Plus className="w-6 h-6 text-zinc-600" />
                 </div>
-                <span className="text-[10px] font-bold text-zinc-600 uppercase tracking-widest text-center">Locked</span>
+                <span className="text-[10px] font-bold theme-subtext uppercase tracking-widest text-center">Locked</span>
               </div>
             </div>
           </GlassCard>
 
-          <GlassCard className="p-10 space-y-6">
+          <GlassCard className="p-6 sm:p-10 space-y-6">
             <h4 className="text-sm font-black text-white uppercase tracking-[0.2em]">Learning Statistics</h4>
             <div className="grid grid-cols-2 gap-6">
-              <div className="p-6 rounded-2xl bg-zinc-950/50 border border-white/5">
-                <p className="text-2xl font-black text-white">24</p>
-                <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">Modules Completed</p>
+              <div className="p-6 rounded-2xl glass-soft">
+                <p className="text-xl sm:text-2xl font-black theme-heading">24</p>
+                <p className="field-label mt-1">Modules Completed</p>
               </div>
-              <div className="p-6 rounded-2xl bg-zinc-950/50 border border-white/5">
-                <p className="text-2xl font-black text-white">12h</p>
-                <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">Study Time</p>
+              <div className="p-6 rounded-2xl glass-soft">
+                <p className="text-xl sm:text-2xl font-black theme-heading">12h</p>
+                <p className="field-label mt-1">Study Time</p>
               </div>
             </div>
           </GlassCard>
@@ -3351,14 +2994,14 @@ const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-12">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
-          <h2 className="text-3xl font-black text-white">AI Solutions</h2>
-          <p className="text-zinc-500 font-medium">Get instant, step-by-step solutions to any problem</p>
+          <h2 className="text-2xl sm:text-3xl theme-heading">AI Solutions</h2>
+          <p className="theme-subtext">Get instant, step-by-step solutions to any problem</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -3366,12 +3009,12 @@ const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
         <div className="space-y-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Your Question</label>
+            <label className="field-label">Your Question</label>
             <textarea 
               placeholder="Paste your question or describe the problem here..."
               value={question} 
               onChange={e => setQuestion(e.target.value)}
-              className="w-full bg-zinc-950 border border-white/5 rounded-2xl px-6 py-4 text-white focus:outline-none focus:border-purple-500/50 h-48 resize-none transition-all"
+              className="theme-input h-48 resize-none !px-5 !py-4"
             />
           </div>
           <NeonButton onClick={handleSolve} disabled={loading || !question} className="w-full py-6 text-lg">
@@ -3382,12 +3025,12 @@ const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
       {result && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <GlassCard className="p-10 lg:p-16">
+          <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <div className="flex items-center gap-4 mb-12 pb-8 border-b border-white/5">
               <div className="w-14 h-14 rounded-2xl bg-purple-500/10 flex items-center justify-center">
                 <BrainCircuit className="w-8 h-8 text-purple-400" />
               </div>
-              <h2 className="text-2xl font-black text-white">Step-by-Step Solution</h2>
+              <h2 className="text-xl sm:text-2xl font-black theme-heading">Step-by-Step Solution</h2>
             </div>
             <MarkdownRenderer content={result} />
           </GlassCard>
@@ -3431,14 +3074,14 @@ const Summarizer = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-12">
-      <GlassCard className="p-10 lg:p-16 space-y-10">
+      <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">AI Summarizer</h2>
           <p className="theme-subtext">Convert long chapters or articles into concise notes</p>
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -3446,12 +3089,12 @@ const Summarizer = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
         <div className="space-y-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Content to Summarize</label>
+            <label className="field-label">Content to Summarize</label>
             <textarea 
               placeholder="Paste the text you want to summarize..."
               value={text} 
               onChange={e => setText(e.target.value)}
-              className="theme-input w-full h-64 resize-none"
+              className="theme-input w-full h-64 resize-none !py-4"
             />
           </div>
           <NeonButton onClick={handleSummarize} disabled={loading || !text} className="w-full py-6 text-lg">
@@ -3462,12 +3105,12 @@ const Summarizer = ({ onComplete }: { onComplete: (data: any) => void }) => {
 
       {result && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <GlassCard className="p-10 lg:p-16">
+          <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <div className="flex items-center gap-4 mb-12 pb-8 border-b border-white/5">
               <div className="w-14 h-14 rounded-2xl bg-cyan-500/10 flex items-center justify-center">
                 <Sparkles className="w-8 h-8 text-cyan-400" />
               </div>
-              <h2 className="text-2xl font-black text-white">High-Yield Summary</h2>
+              <h2 className="text-xl sm:text-2xl font-black theme-heading">High-Yield Summary</h2>
             </div>
             <MarkdownRenderer content={result} />
           </GlassCard>
@@ -3485,11 +3128,12 @@ const Calculator = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleCalculate = () => {
+  const handleCalculate = async () => {
     setError(null);
+    if (mode === 'ai') return handleAISolve();
     try {
-      if (mode === 'ai') return handleAISolve();
-      // Safe math evaluation & unit conversion via mathjs
+      // mathjs is large, so it loads on the first calculation only.
+      const { evaluate } = await import('mathjs');
       const evalResult = evaluate(input);
       setResult(evalResult.toString());
     } catch (e: any) {
@@ -3520,20 +3164,15 @@ const Calculator = () => {
 
   return (
     <div className="max-w-2xl mx-auto space-y-8">
-      <GlassCard className="p-8 space-y-8">
-        <div className={cn(
-          "flex p-1 rounded-2xl border transition-colors duration-500",
-          theme === 'dark' ? "bg-zinc-950 border-white/5" : "bg-zinc-100 border-black/5"
-        )}>
+      <GlassCard className="p-6 space-y-8">
+        <div className="flex p-1 rounded-2xl glass-soft">
           {['standard', 'scientific', 'ai'].map((m) => (
             <button 
               key={m}
               onClick={() => setMode(m as any)}
               className={cn(
                 "flex-1 py-3 rounded-xl text-xs font-bold uppercase tracking-widest transition-all",
-                mode === m 
-                  ? (theme === 'dark' ? "bg-white/10 text-white shadow-lg" : "bg-white text-zinc-900 shadow-md") 
-                  : "text-zinc-500 hover:text-zinc-300"
+                mode === m ? "glass" : "text-zinc-500 hover:text-cyan-500"
               )}
             >
               {m}
@@ -3542,7 +3181,7 @@ const Calculator = () => {
         </div>
 
         {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/50 rounded-xl flex items-center gap-3 text-red-200">
+          <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
@@ -3550,21 +3189,20 @@ const Calculator = () => {
 
         <div className="space-y-6">
           <div className="relative">
-            <div className="absolute top-4 left-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Input</div>
+            <div className="absolute top-4 left-4 field-label">Input</div>
             <textarea 
               value={input}
               onChange={e => setInput(e.target.value)}
               placeholder={mode === 'ai' ? "Describe your problem..." : "e.g. 5.08 cm to inch OR 2 + 2"}
-              className="theme-input w-full pt-12 pb-6 text-2xl font-black min-h-[150px]"
+              className="theme-input w-full !pt-12 !pb-6 text-2xl font-black min-h-[150px]"
             />
           </div>
 
           <div className="relative">
-            <div className="absolute top-4 left-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Result</div>
+            <div className="absolute top-4 left-4 field-label">Result</div>
             <div className={cn(
-              "w-full border rounded-3xl px-6 pt-12 pb-6 min-h-[120px] flex transition-all duration-500 overflow-y-auto max-h-[400px]",
-              theme === 'dark' ? "bg-zinc-900/50 border-white/5" : "bg-zinc-50 border-black/5",
-              mode !== 'ai' ? "items-center text-3xl font-black text-cyan-400" : ""
+              "w-full rounded-3xl px-6 pt-12 pb-6 min-h-[120px] flex overflow-y-auto max-h-[400px] glass-soft",
+              mode !== 'ai' ? "items-center text-3xl font-black text-cyan-500" : ""
             )}>
               {aiLoading ? <Loader message="AI is calculating..." /> : (
                 mode === 'ai' && result ? <div className="w-full text-left text-sm py-2"><MarkdownRenderer content={result} /></div> : result || '0'
@@ -3584,10 +3222,7 @@ const Calculator = () => {
                     <button 
                       key={btn}
                       onClick={() => setInput(prev => prev + btn)}
-                      className={cn(
-                        "h-10 rounded-xl font-bold text-sm transition-all border",
-                        theme === 'dark' ? "bg-zinc-900 text-cyan-300 border-white/5 hover:bg-zinc-800" : "bg-zinc-100 text-cyan-700 border-black/5 hover:bg-zinc-200"
-                      )}
+                      className="calc-key calc-key-sm calc-key-op"
                     >
                       {btn}
                     </button>
@@ -3600,17 +3235,15 @@ const Calculator = () => {
                     key={btn}
                     onClick={() => btn === '=' ? handleCalculate() : setInput(prev => prev + btn)}
                     className={cn(
-                      "h-16 rounded-2xl font-black text-xl transition-all",
-                      btn === '=' ? "bg-purple-500 text-white col-span-1" : 
-                      ['/', '*', '-', '+'].includes(btn) 
-                        ? (theme === 'dark' ? "bg-zinc-800 text-purple-400" : "bg-zinc-200 text-purple-600") 
-                        : (theme === 'dark' ? "bg-zinc-950 text-white hover:bg-zinc-900" : "bg-white text-zinc-900 hover:bg-zinc-50 border border-black/5 shadow-sm")
+                      "calc-key",
+                      btn === '=' ? "calc-key-eq" :
+                      ['/', '*', '-', '+'].includes(btn) ? "calc-key-op" : ""
                     )}
                   >
                     {btn}
                   </button>
                 ))}
-                <button onClick={() => { setInput(''); setResult(''); }} className="col-span-4 h-14 rounded-2xl bg-red-500/10 text-red-400 font-bold uppercase tracking-widest text-xs border border-red-500/20">Clear All</button>
+                <button onClick={() => { setInput(''); setResult(''); }} className="alert alert-error col-span-4 h-14 justify-center font-bold uppercase tracking-widest text-xs cursor-pointer">Clear All</button>
               </div>
             </div>
           )}
@@ -3624,7 +3257,9 @@ const Calculator = () => {
 // --- Main App ---
 
 export default function App() {
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try { return localStorage.getItem('intellisheet_theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  });
   const [showIntro, setShowIntro] = useState(true);
   const [activeModule, setActiveModule] = useState<Module>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -3632,16 +3267,15 @@ export default function App() {
   const [stats, setStats] = useState<UserStats>({ xp: 0, level: 1, badges: [] });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-  const [userPrefs, setUserPrefs] = useState<UserPreferences>({
-    type: 'academic',
-    country: 'India',
-    board: 'CBSE',
-    grade: 'Grade 10',
-    subjects: [],
-    avatarStyle: 'avataaars',
-    avatarSeed: 'Felix',
-    username: 'Guest User',
-    competitiveTarget: 'None'
+  const [userPrefs, setUserPrefs] = useState<UserPreferences>(() => {
+    const base: UserPreferences = {
+      type: 'academic', country: 'India', board: 'CBSE', grade: 'Grade 10', subjects: [],
+      avatarStyle: 'avataaars', avatarSeed: 'Felix', username: 'Guest User', competitiveTarget: 'None',
+      level: 'school', programme: 'CBSE', year: 'Grade 10', stream: '', branch: '', specialisation: '', institute: '',
+      syllabusSource: 'default',
+    };
+    base.syllabus = buildDefaultSyllabus(prefsToTrack(base));
+    return base;
   });
   const [showSetup, setShowSetup] = useState(false);
   
@@ -3649,18 +3283,23 @@ export default function App() {
 
   useEffect(() => {
     if (stats.badges.length > prevBadgesLengthRef.current) {
-      confetti({
-        particleCount: 150,
-        spread: 80,
-        origin: { y: 0.6 },
-        colors: ['#06b6d4', '#8b5cf6', '#3b82f6', '#ffffff']
-      });
+      import('canvas-confetti')
+        .then((mod) =>
+          mod.default({
+            particleCount: 150,
+            spread: 80,
+            origin: { y: 0.6 },
+            colors: ['#06b6d4', '#8b5cf6', '#3b82f6', '#ffffff'],
+          })
+        )
+        .catch(() => {});
       prevBadgesLengthRef.current = stats.badges.length;
     }
   }, [stats.badges.length]);
 
   useEffect(() => {
     document.body.className = theme;
+    try { localStorage.setItem('intellisheet_theme', theme); } catch {}
   }, [theme]);
 
   const toggleTheme = () => setTheme(prev => prev === 'dark' ? 'light' : 'dark');
@@ -3671,7 +3310,13 @@ export default function App() {
     
     const savedPrefs = localStorage.getItem('intellisheet_user_prefs');
     if (savedPrefs) {
-      setUserPrefs(JSON.parse(savedPrefs));
+      try {
+        const migrated = migratePreferences(JSON.parse(savedPrefs));
+        setUserPrefs(migrated);
+        localStorage.setItem('intellisheet_user_prefs', JSON.stringify(migrated));
+      } catch {
+        setUserPrefs(JSON.parse(savedPrefs));
+      }
     } else {
       setShowSetup(true);
     }
@@ -3683,9 +3328,39 @@ export default function App() {
   };
 
   const handleSetupComplete = (prefs: UserPreferences) => {
-    setUserPrefs(prefs);
-    localStorage.setItem('intellisheet_user_prefs', JSON.stringify(prefs));
+    const prevTrack = prefsToTrack(userPrefs);
+    const nextTrack = prefsToTrack(prefs);
+    const trackChanged = ['level','programme','year','stream','branch','specialisation'].some(
+      (k) => String((prevTrack as any)[k] || '') !== String((nextTrack as any)[k] || '')
+    );
+    let finalPrefs = syncLegacy(prefs, nextTrack);
+    if (trackChanged) {
+      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: 'default' as const };
+    } else if (!finalPrefs.syllabus || finalPrefs.syllabus.length === 0) {
+      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: finalPrefs.syllabusSource || 'default' };
+    }
+    setUserPrefs(finalPrefs);
+    localStorage.setItem('intellisheet_user_prefs', JSON.stringify(finalPrefs));
     setShowSetup(false);
+  };
+
+  const buildAISyllabus = async (): Promise<SyllabusSubject[]> => {
+    const track = prefsToTrack(userPrefs);
+    const prompt = `Build a syllabus as JSON for this student:\nInstitute: ${track.institute || 'Not given'}\nLevel: ${track.level}\nBoard/Programme: ${track.programme}\nGrade/Year/Semester: ${track.year}${track.stream ? '\nStream: ' + track.stream : ''}${track.branch ? '\nBranch: ' + track.branch : ''}${track.specialisation ? '\nSpecialisation: ' + track.specialisation : ''}\nCountry: ${track.country}\nUse the institute's real syllabus if you know it. Give 4 to 7 subjects for this grade/year/semester only, in a sensible teaching order. For each subject give 6 to 12 chapters/units in order. Return ONLY a JSON array like [{"name":"Mathematics","chapters":["Chapter 1","Chapter 2"]}] with no other text.`;
+    const text = await generateAIContent(prompt, 'You build student syllabuses. Return ONLY valid JSON.', true);
+    let parsed: any;
+    try { parsed = extractJSON(text); } catch { throw new Error('IntelliSheet-AI could not build a syllabus right now. Try again in a moment. Your built-in default syllabus is still saved.'); }
+    const list = Array.isArray(parsed) ? parsed : (parsed?.subjects || parsed?.syllabus || []);
+    const subjects: SyllabusSubject[] = (Array.isArray(list) ? list : []).map((item: any, i: number) => {
+      const name = String(item.name || item.subject || item.title || '').trim();
+      const rawChapters = item.chapters || item.units || item.topics || [];
+      const chapters = (Array.isArray(rawChapters) ? rawChapters : []).map((c: any) => String(c?.name || c?.title || c || '').trim()).filter(Boolean);
+      return { id: `ai-${i}-${Date.now()}`, name, chapters };
+    }).filter((x: SyllabusSubject) => x.name);
+    if (subjects.length === 0) {
+      throw new Error('IntelliSheet-AI could not build a syllabus right now. Try again in a moment. Your built-in default syllabus is still saved.');
+    }
+    return subjects;
   };
 
   useEffect(() => {
@@ -3741,6 +3416,7 @@ export default function App() {
     { id: 'formula-sheet', label: 'Formula Sheet', icon: FileText },
     { id: 'test-generator', label: 'Test Generator', icon: Zap },
     { id: 'practice', label: 'Practice Session', icon: ListChecks },
+    { id: 'syllabus', label: 'My Syllabus', icon: BookOpen },
     { id: 'video-finder', label: 'Video Finder', icon: Youtube },
     { id: 'flashcards', label: 'Flashcards', icon: Sparkles },
     { id: 'solutions', label: 'Solutions', icon: HelpCircle },
@@ -3751,6 +3427,7 @@ export default function App() {
     { id: 'physics-playground', label: 'Physics Playground 3D', icon: Zap },
     { id: 'history', label: 'History', icon: History },
     { id: 'profile', label: 'Profile', icon: Settings },
+    { id: 'ai-settings', label: 'IntelliSheet-AI', icon: BrainCircuit },
   ];
 
   const renderModule = () => {
@@ -3759,28 +3436,36 @@ export default function App() {
         return (
           <div className="space-y-12">
             {/* Welcome Banner */}
-            <motion.div 
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="relative p-12 overflow-hidden group chip-card"
+            <div
+              onMouseMove={trackPointer}
+              className="glass sheen lift spotlight relative overflow-hidden rounded-[2rem] p-9 md:p-14"
             >
-              <div className={cn(
-                "absolute inset-0 transition-colors duration-1000",
-                theme === 'dark' ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600" : "bg-gradient-to-r from-cyan-400 via-blue-400 to-indigo-400"
-              )} />
-              <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-20 mix-blend-overlay" />
-              <div className="absolute inset-0 opacity-0 group-hover:opacity-30 transition-opacity duration-700 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.4),transparent_70%)]" />
-              
-              <div className="relative z-10 flex items-center justify-between">
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: theme === 'dark'
+                    ? 'radial-gradient(120% 130% at 8% 0%, rgba(14,165,233,0.34), transparent 58%), radial-gradient(120% 130% at 100% 100%, rgba(168,85,247,0.3), transparent 58%)'
+                    : 'radial-gradient(120% 130% at 8% 0%, rgba(56,189,248,0.3), transparent 58%), radial-gradient(120% 130% at 100% 100%, rgba(129,140,248,0.3), transparent 58%)',
+                }}
+              />
+              <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-8">
                 <div className="space-y-4">
-                  <h2 className="text-5xl font-black tracking-tighter text-white drop-shadow-2xl">Welcome to IntelliSheet!</h2>
-                  <p className="text-xl text-white/90 font-medium tracking-tight">Your AI-powered study companion for academic excellence</p>
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full glass text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: theme === 'dark' ? '#67e8f9' : '#0e7490' }}>
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                    Session ready
+                  </div>
+                  <h2 className={cn("text-4xl md:text-5xl font-black tracking-tighter", theme === 'dark' ? "text-white" : "text-slate-900")}>
+                    Welcome back, {userPrefs.username?.split(' ')[0] || 'Scholar'}.
+                  </h2>
+                  <p className={cn("text-base md:text-lg font-medium tracking-tight max-w-lg", theme === 'dark' ? "text-zinc-300" : "text-slate-600")}>
+                    Your AI study desk is warm, your notes are organised, and the next chapter is ready.
+                  </p>
                 </div>
-                <div className="hidden lg:block p-8 bg-white/10 backdrop-blur-2xl rounded-2xl border border-white/20 shadow-2xl group-hover:scale-110 transition-transform duration-500">
-                  <GraduationCap className="w-20 h-20 text-white" />
+                <div className="hidden lg:flex items-center justify-center w-32 h-32 rounded-3xl glass lift group-hover:rotate-3 shrink-0">
+                  <GraduationCap className={cn("w-16 h-16", theme === 'dark' ? "text-cyan-300" : "text-cyan-600")} />
                 </div>
               </div>
-            </motion.div>
+            </div>
 
             {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
@@ -3789,15 +3474,18 @@ export default function App() {
                 { label: 'Badges Earned', value: stats.badges.length, sub: 'Keep going to unlock more!', icon: Award, color: theme === 'dark' ? 'text-purple-400' : 'text-purple-600', bg: theme === 'dark' ? 'bg-purple-500/10' : 'bg-purple-500/5' },
                 { label: 'Recent Activity', value: history.length, sub: 'Total items generated', icon: History, color: theme === 'dark' ? 'text-orange-400' : 'text-orange-600', bg: theme === 'dark' ? 'bg-orange-500/10' : 'bg-orange-500/5' },
               ].map((stat, i) => (
-                <div key={i} className="chip-card ghostly-tint p-8 group">
+                <div key={i} onMouseMove={trackPointer} className="glass lift sheen spotlight rounded-3xl p-7 group">
                   <div className="flex items-center justify-between mb-6">
-                    <h3 className="text-lg font-bold text-zinc-400 tracking-tight">{stat.label}</h3>
-                    <div className={cn("p-3 rounded-xl transition-all duration-500 group-hover:scale-110 group-hover:rotate-6", stat.bg)}>
-                      <stat.icon className={cn("w-6 h-6", stat.color)} />
+                    <h3 className="text-sm font-bold theme-subtext uppercase tracking-[0.14em]">{stat.label}</h3>
+                    <div className={cn("p-3 rounded-2xl transition-transform duration-500 group-hover:scale-110 group-hover:-rotate-6", stat.bg)}>
+                      <stat.icon className={cn("w-5 h-5", stat.color)} />
                     </div>
                   </div>
-                  <h4 className="text-4xl font-black theme-heading mb-2 tracking-tighter">{stat.value}</h4>
-                  <p className="theme-subtext text-sm opacity-70 group-hover:opacity-100 transition-opacity">{stat.sub}</p>
+                  <h4 className="text-4xl font-black theme-heading tracking-tighter">{stat.value}</h4>
+                  <p className="theme-subtext text-xs mt-1.5">{stat.sub}</p>
+                  <div className="mt-5 h-1 w-full rounded-full overflow-hidden bg-white/5">
+                    <div className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500" style={{ width: `${Math.min(100, (Number(stat.value) || 0) * 12 + 8)}%` }} />
+                  </div>
                 </div>
               ))}
             </div>
@@ -3808,31 +3496,26 @@ export default function App() {
                 {navItems.filter(item => item.id !== 'dashboard' && item.id !== 'history' && item.id !== 'profile').map((module, i) => (
                   <button 
                     key={i}
+                    onMouseMove={trackPointer}
                     onClick={() => setActiveModule(module.id as Module)}
-                    className={cn(
-                      "group relative p-8 transition-all text-left overflow-hidden chip-card ghostly-tint",
-                      theme === 'dark' ? "border-white/5" : "border-black/5"
-                    )}
+                    className="group relative p-6 text-left glass lift sheen spotlight rounded-3xl cursor-pointer"
                   >
-                    {/* Hover Glow Effect */}
-                    <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 bg-gradient-to-br from-cyan-500/10 via-transparent to-purple-500/10" />
-                    
-                    <div className="relative z-10 flex items-start gap-6">
-                      <div className="p-5 rounded-2xl bg-cyan-500/5 group-hover:bg-cyan-500/10 transition-all duration-500 group-hover:scale-110 group-hover:rotate-3 shadow-lg shadow-cyan-500/0 group-hover:shadow-cyan-500/20">
-                        <module.icon className="w-8 h-8 text-cyan-400" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="text-[8px] font-mono text-cyan-500/50 uppercase tracking-[0.2em]">Module_ID: {module.id.substring(0, 4)}_{i+100}</span>
-                          <div className="w-1 h-1 rounded-full bg-cyan-500/30" />
+                    <div className="relative z-10 flex flex-col gap-4">
+                      <div className="flex items-center justify-between">
+                        <div className="p-3 rounded-2xl border border-cyan-400/20 bg-cyan-400/10 transition-transform duration-500 group-hover:scale-110 group-hover:-rotate-3 shrink-0">
+                          <module.icon className="w-5 h-5 text-cyan-400" />
                         </div>
-                        <h4 className="text-xl font-bold theme-heading group-hover:text-cyan-400 transition-colors tracking-tight">{module.label}</h4>
-                        <p className="theme-subtext text-sm mt-2 leading-relaxed opacity-70 group-hover:opacity-100 transition-opacity">
+                        <span className="text-[9px] font-mono text-cyan-500/60 uppercase tracking-[0.18em]">Module {String(i + 1).padStart(2, '0')}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-lg font-bold theme-heading group-hover:text-cyan-400 transition-colors tracking-tight">{module.label}</h4>
+                        <p className="theme-subtext text-[13px] mt-1.5 leading-relaxed">
                           {module.id === 'academic-notes' && 'Generate comprehensive study notes with concepts, formulas, and important questions.'}
                           {module.id === 'competitive-notes' && 'Advanced theory and strategies for JEE, NEET, and other competitive exams.'}
                           {module.id === 'formula-sheet' && 'Clean, organized formula sheets with variable definitions.'}
                           {module.id === 'test-generator' && 'Create timed tests with instant evaluation and detailed explanations.'}
                           {module.id === 'practice' && 'Untimed practice with instant feedback and step-by-step solutions.'}
+                          {module.id === 'syllabus' && 'Your subjects and chapters. Change them here and Notes, Formula Sheet, Tests and Practice follow.'}
                           {module.id === 'video-finder' && 'Discover the best educational videos for your syllabus.'}
                           {module.id === 'flashcards' && 'Interactive flashcards with spaced repetition for effective memorization.'}
                           {module.id === 'solutions' && 'Get step-by-step solutions for problems via text, image, or file upload.'}
@@ -3860,6 +3543,19 @@ export default function App() {
         return <TestGenerator userPrefs={userPrefs} onComplete={data => addToHistory('test-generator', `Test: ${data.exam || 'Custom'}`, data)} />;
       case 'practice':
         return <PracticeSession userPrefs={userPrefs} onComplete={data => addToHistory('practice', `Practice: ${data.exam || 'Custom'}`, data)} />;
+      case 'syllabus':
+        return (
+          <React.Suspense fallback={<SyllabusLoader />}>
+          <SyllabusStudio
+            track={prefsToTrack(userPrefs)}
+            syllabus={userPrefs.syllabus && userPrefs.syllabus.length ? userPrefs.syllabus : buildDefaultSyllabus(prefsToTrack(userPrefs))}
+            source={userPrefs.syllabusSource || 'default'}
+            onChange={(subjects, source) => handleSetupComplete({ ...userPrefs, syllabus: subjects, syllabusSource: source })}
+            onBuildAI={buildAISyllabus}
+            onReset={() => handleSetupComplete({ ...userPrefs, syllabus: buildDefaultSyllabus(prefsToTrack(userPrefs)), syllabusSource: 'default' })}
+          />
+          </React.Suspense>
+        );
       case 'video-finder':
         return <VideoFinder onComplete={data => addToHistory('video-finder', `Videos: ${data.syllabus}`, data)} />;
       case 'flashcards':
@@ -3873,13 +3569,31 @@ export default function App() {
       case 'researcher':
         return <AIResearcher onComplete={data => addToHistory('researcher', `Research: ${data.topic}`, data)} />;
       case 'atomic-playground':
-        return <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />;
+        return (
+          <ErrorBoundary label="Atomic Playground 3D" onBack={() => setActiveModule('dashboard')}>
+            <React.Suspense fallback={<PlaygroundLoader label="Atomic Playground" />}>
+              <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+            </React.Suspense>
+          </ErrorBoundary>
+        );
       case 'physics-playground':
-        return <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />;
+        return (
+          <ErrorBoundary label="Physics Playground 3D" onBack={() => setActiveModule('dashboard')}>
+            <React.Suspense fallback={<PlaygroundLoader label="Physics Playground" />}>
+              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+            </React.Suspense>
+          </ErrorBoundary>
+        );
       case 'history':
         return <HistoryView history={history} />
       case 'profile':
         return <Profile stats={stats} userPrefs={userPrefs} onUpdatePrefs={handleSetupComplete} />;
+      case 'ai-settings':
+        return (
+          <React.Suspense fallback={<AISettingsLoader />}>
+            <AISettings />
+          </React.Suspense>
+        );
       default:
         return (
           <div className="flex flex-col items-center justify-center py-24 text-center space-y-4">
@@ -3898,7 +3612,11 @@ export default function App() {
     return (
       <ThemeContext.Provider value={{ theme, toggleTheme }}>
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-hidden">
-          <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+          <ErrorBoundary label="Physics Playground 3D" onBack={() => setActiveModule('dashboard')}>
+            <React.Suspense fallback={<PlaygroundLoader label="Physics Playground" />}>
+              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+            </React.Suspense>
+          </ErrorBoundary>
         </div>
       </ThemeContext.Provider>
     );
@@ -3908,7 +3626,11 @@ export default function App() {
     return (
       <ThemeContext.Provider value={{ theme, toggleTheme }}>
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-hidden">
-          <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+          <ErrorBoundary label="Atomic Playground 3D" onBack={() => setActiveModule('dashboard')}>
+            <React.Suspense fallback={<PlaygroundLoader label="Atomic Playground" />}>
+              <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+            </React.Suspense>
+          </ErrorBoundary>
         </div>
       </ThemeContext.Provider>
     );
@@ -3930,8 +3652,8 @@ export default function App() {
         
         {/* Mobile Header */}
         <header className={cn(
-          "lg:hidden flex items-center justify-between p-4 border-b backdrop-blur-xl sticky top-0 z-50 transition-colors duration-500",
-          theme === 'dark' ? "border-white/5 bg-black/40" : "border-slate-200/80 bg-white/80"
+          "lg:hidden flex items-center justify-between p-3.5 border-b sticky top-0 z-50 transition-colors duration-500",
+          theme === 'dark' ? "border-white/10 bg-[#0a0f18]/85 backdrop-blur-xl" : "border-slate-200/80 bg-white/80 backdrop-blur-xl"
         )}>
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 bg-zinc-900 rounded-xl flex items-center justify-center shadow-lg border border-cyan-500/30 overflow-hidden shrink-0">
@@ -3968,32 +3690,35 @@ export default function App() {
         </AnimatePresence>
 
         <div className="flex">
+          {/* Dim layer for the mobile drawer. No blur, so it stays cheap. */}
+          {isMobileMenuOpen && (
+            <button
+              aria-label="Close menu"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="fixed inset-0 z-30 bg-slate-950/55 lg:hidden animate-[riseFade_0.25s_ease-out]"
+            />
+          )}
+
           {/* Sidebar */}
           <aside 
             className={cn(
-              "fixed inset-y-0 left-0 z-40 border-r transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] lg:sticky lg:h-screen lg:block overflow-hidden",
-              theme === 'dark' ? "bg-transparent border-white/5" : "bg-gradient-to-b from-white/95 via-slate-50/90 to-sky-50/80 backdrop-blur-3xl border-slate-300/80 shadow-[10px_0_30px_-5px_rgba(15,23,42,0.08)]",
-              isSidebarCollapsed ? "w-24" : "w-80",
+              "fixed inset-y-0 left-0 z-40 border-r transition-[width,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] lg:sticky lg:h-screen lg:block overflow-hidden",
+              "sidebar-surface",
+              theme === 'dark' ? "border-white/10 shadow-[24px_0_70px_-50px_rgba(0,0,0,0.9)]" : "border-slate-300/70 shadow-[24px_0_60px_-46px_rgba(15,23,42,0.4)]",
+              isSidebarCollapsed ? "w-[88px]" : "w-[282px]",
               isMobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
             )}
           >
-            {/* Sidebar Background Video (Dark Mode Only) */}
-            {theme === 'dark' && (
-              <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-                <video
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  preload="auto"
-                  className="w-full h-full object-cover opacity-100"
-                >
-                  <source src="https://storage.googleapis.com/static.antigravity.dev/projects/19dc48fa-8464-4130-9223-44a35dd64377/attachments/05178330-1094-4348-895c-788876a40d04.mp4" type="video/mp4" />
-                </video>
-                <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/80 to-black/90 pointer-events-none mix-blend-multiply" />
-              </div>
-            )}
-            <div className="flex flex-col h-full backdrop-blur-[2px] relative z-10">
+            {/* Liquid glass sidebar wash — no video decode, no large blur layer */}
+            <div
+              className="absolute inset-0 z-0 pointer-events-none"
+              style={{
+                background: theme === 'dark'
+                  ? 'radial-gradient(140% 60% at 0% 0%, rgba(14,165,233,0.16), transparent 62%), radial-gradient(120% 50% at 0% 100%, rgba(129,140,248,0.14), transparent 60%)'
+                  : 'radial-gradient(140% 60% at 0% 0%, rgba(56,189,248,0.16), transparent 62%), radial-gradient(120% 50% at 0% 100%, rgba(129,140,248,0.12), transparent 60%)',
+              }}
+            />
+            <div className="flex flex-col h-full relative z-10">
               <div className={cn("p-6 flex items-center", isSidebarCollapsed ? "justify-center flex-col gap-3" : "justify-between")}>
                 {!isSidebarCollapsed ? (
                   <motion.div 
@@ -4042,7 +3767,7 @@ export default function App() {
                 )}
               </div>
 
-              <nav className="flex-1 px-4 py-2 space-y-2 overflow-y-auto custom-scrollbar">
+              <nav className="flex-1 px-3 py-1 space-y-1 overflow-y-auto custom-scrollbar">
                 {navItems.map(item => (
                   <button
                     key={item.id}
@@ -4051,34 +3776,28 @@ export default function App() {
                       setIsMobileMenuOpen(false);
                     }}
                     className={cn(
-                      "w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl transition-all duration-300 group relative overflow-hidden cursor-pointer",
-                      activeModule === item.id 
-                        ? (theme === 'dark' ? "text-white" : "bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white shadow-xl shadow-slate-900/20 border border-slate-700/60 ring-1 ring-cyan-500/30")
-                        : (theme === 'dark' ? "text-zinc-400 hover:text-zinc-100 hover:bg-white/5" : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 border border-transparent hover:border-slate-300/60")
+                      "nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl group relative overflow-hidden cursor-pointer border border-transparent",
+                      activeModule === item.id
+                        ? "nav-item-active"
+                        : (theme === 'dark'
+                          ? "text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                          : "text-slate-600 hover:text-slate-950 hover:bg-slate-900/[0.055]")
                     )}
                   >
-                    {activeModule === item.id && theme === 'dark' && (
-                      <motion.div 
-                        layoutId="active-bg"
-                        className="absolute inset-0 bg-white/10 backdrop-blur-md"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                      />
-                    )}
                     <div className={cn(
-                      "p-2 rounded-xl transition-all duration-300 relative z-10 shrink-0",
+                      "p-1.5 rounded-lg transition-colors duration-300 relative z-10 shrink-0",
                       activeModule === item.id 
-                        ? (theme === 'dark' ? "bg-cyan-500/20 text-cyan-400 border border-cyan-500/30" : "bg-cyan-500/25 text-cyan-300 border border-cyan-400/40 shadow-sm")
-                        : (theme === 'dark' ? "bg-transparent group-hover:bg-white/5 text-zinc-400 group-hover:text-cyan-400" : "bg-slate-100/80 group-hover:bg-slate-200 text-slate-500 group-hover:text-cyan-700 border border-slate-200/80")
+                        ? "bg-cyan-400/15 text-cyan-300 border border-cyan-300/25" 
+                        : (theme === 'dark' ? "bg-transparent group-hover:bg-white/5 text-zinc-400 group-hover:text-cyan-300" : "bg-slate-100/80 group-hover:bg-slate-200 text-slate-500 group-hover:text-cyan-700 border border-slate-200/70")
                     )}>
-                      <item.icon className="w-5 h-5 shrink-0" />
+                      <item.icon className="w-[18px] h-[18px] shrink-0" />
                     </div>
                     {!isSidebarCollapsed && (
                       <span className={cn(
-                        "font-bold text-sm tracking-wide relative z-10 transition-all duration-300",
+                        "font-semibold text-[13px] tracking-wide relative z-10 transition-colors duration-300",
                         activeModule === item.id 
-                          ? "text-base scale-105 origin-left text-white" 
-                          : (theme === 'dark' ? "text-zinc-400 group-hover:text-zinc-200" : "text-slate-700 group-hover:text-slate-950")
+                          ? "text-white" 
+                          : ""
                       )}>
                         {item.label}
                       </span>
@@ -4086,7 +3805,8 @@ export default function App() {
                     {activeModule === item.id && (
                       <motion.div 
                         layoutId="active-indicator"
-                        className="absolute left-0 w-1.5 h-8 bg-gradient-to-b from-cyan-400 via-sky-400 to-blue-600 rounded-r-full shadow-[0_0_15px_rgba(6,182,212,0.8)] z-20"
+                        className="absolute left-0 w-[3px] h-7 bg-gradient-to-b from-cyan-300 via-sky-400 to-indigo-500 rounded-r-full shadow-[0_0_14px_rgba(34,211,238,0.85)] z-20"
+                        transition={{ type: 'spring', stiffness: 380, damping: 32 }}
                       />
                     )}
                   </button>
@@ -4094,8 +3814,8 @@ export default function App() {
               </nav>
 
               <div className={cn(
-                "p-5 border-t space-y-4 backdrop-blur-md transition-colors duration-500",
-                theme === 'dark' ? "border-white/5 bg-black/40" : "border-slate-200/90 bg-white/80 shadow-sm"
+                "p-4 border-t space-y-3 transition-colors duration-500",
+                theme === 'dark' ? "border-white/10" : "border-slate-200/90"
               )}>
                 {!isSidebarCollapsed && (
                   <div className="mb-4 px-2">
@@ -4103,6 +3823,7 @@ export default function App() {
                       <span className={cn("text-[11px] font-extrabold uppercase tracking-widest", theme === 'dark' ? "text-zinc-500" : "text-slate-500")}>Current Level</span>
                       <span className={cn("text-2xl font-black italic", theme === 'dark' ? "text-white text-glow-cyan" : "text-cyan-700")}>{stats.level}</span>
                     </div>
+                    <p className="text-[11px] theme-subtext font-bold leading-snug break-words">{trackSummary(prefsToTrack(userPrefs))}</p>
                     <div className={cn("h-2 w-full rounded-full overflow-hidden p-0.5 border", theme === 'dark' ? "bg-white/5 border-white/10" : "bg-slate-100 border-slate-300/80")}>
                       <motion.div 
                         initial={{ width: 0 }}
@@ -4138,7 +3859,7 @@ export default function App() {
                       <p className={cn("text-sm font-bold", theme === 'dark' ? "text-white" : "text-slate-900")}>
                         {userPrefs.username || 'Guest User'}
                       </p>
-                      <p className="text-[10px] text-zinc-500 font-bold uppercase tracking-widest">Profile & Sync</p>
+                      <p className="text-[10px] theme-subtext font-bold uppercase tracking-widest">Profile & Sync</p>
                     </div>
                   )}
                 </button>
@@ -4148,7 +3869,7 @@ export default function App() {
 
           {/* Main Content */}
           <main className="flex-1 min-w-0 relative">
-            <div className="max-w-6xl mx-auto p-6 lg:p-16 space-y-12">
+            <div className="max-w-6xl mx-auto p-6 lg:p-6 sm:p-16 space-y-12">
               <header className="flex flex-col md:flex-row md:items-center justify-between gap-8">
                 <div>
                   <motion.div
@@ -4161,16 +3882,17 @@ export default function App() {
                   </motion.div>
                   <motion.h1 
                     key={activeModule}
-                    initial={{ opacity: 0, x: -20 }}
+                    initial={{ opacity: 0, x: -16 }}
                     animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
                     className={cn(
-                      "text-4xl md:text-5xl font-black tracking-tight",
-                      theme === 'dark' ? "text-white" : "text-zinc-900"
+                      "text-3xl md:text-5xl font-black tracking-tighter bg-clip-text text-transparent bg-gradient-to-br",
+                      theme === 'dark' ? "from-white via-white to-cyan-300" : "from-slate-900 via-slate-800 to-cyan-700"
                     )}
                   >
                     {navItems.find(n => n.id === activeModule)?.label}
                   </motion.h1>
-                  <p className="text-zinc-500 mt-2 text-lg max-w-xl">
+                  <p className="theme-subtext mt-2 text-base md:text-lg max-w-xl">
                     {activeModule === 'dashboard' ? 'Welcome back! Your academic journey is looking bright today.' : 'Harnessing advanced AI to streamline your study process.'}
                   </p>
                 </div>
