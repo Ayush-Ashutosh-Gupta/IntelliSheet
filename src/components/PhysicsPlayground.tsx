@@ -3,6 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import * as THREE from 'three';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
+import { disposeObject3D, releaseRenderer } from '../lib/three-cleanup';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { usePageVisible, createAdaptivePixelRatio } from '../lib/use-page-visible';
 import {
   ArrowLeft,
   Play,
@@ -166,10 +169,36 @@ export interface PhysicsPlaygroundProps {
   theme?: 'dark' | 'light';
 }
 
-export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose }) => {
+interface TrailLine { line: THREE.Line; attr: THREE.BufferAttribute; max: number }
+function makeTrailLine(max: number, mat: THREE.LineBasicMaterial): TrailLine {
+  const geo = new THREE.BufferGeometry();
+  const arr = new Float32Array(max * 3);
+  const attr = new THREE.BufferAttribute(arr, 3);
+  attr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', attr);
+  geo.setDrawRange(0, 0);
+  const line = new THREE.Line(geo, mat);
+  line.frustumCulled = false;
+  return { line, attr, max };
+}
+function pushTrail(tr: TrailLine, pts: THREE.Vector3[]) {
+  const n = Math.min(pts.length, tr.max);
+  const arr = tr.attr.array as Float32Array;
+  for (let i = 0; i < n; i++) { arr[i * 3] = pts[i].x; arr[i * 3 + 1] = pts[i].y; arr[i * 3 + 2] = pts[i].z; }
+  tr.attr.needsUpdate = true;
+  tr.line.geometry.setDrawRange(0, n);
+}
+const clampRadius = (v: number) => Math.max(6, Math.min(220, v));
+
+export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, theme = 'dark' }) => {
+  // Render loops skip their work while the tab is hidden.
+  const pageVisible = usePageVisible();
+
   // Navigation & Filter State
   const [activeMode, setActiveMode] = useState<PhysicsMode>('ballistics');
   const [sidebarTab, setSidebarTab] = useState<'simulations' | 'controls'>('simulations');
+  // On small screens the sidebar becomes a drawer so the stage stays visible.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<GradeLevel>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
@@ -389,12 +418,26 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
 
   // Determine if active mode runs on 2D Canvas or 3D WebGL Stage
   const is3DMode = useMemo(() => {
-    if (activeMode === 'orbital' || activeMode === 'lorentz' || activeMode === 'black_hole' || activeMode === 'gyroscope') return true;
+    // Only the modes the 3D stage really draws may hide the 2D view.
+    if (activeMode === 'orbital' || activeMode === 'gyroscope') return true;
     if (activeMode === 'ballistics' && balViewMode === '3d') return true;
     return false;
   }, [activeMode, balViewMode]);
 
   const is2DMode = !is3DMode;
+
+  // Live values for the render loops, refreshed every render.
+  const liveRef = useRef<any>({});
+  liveRef.current = {
+    isPlaying, simSpeed, activeMode, showVectors, showTrails, theme,
+    balVelocity, balAngle, balAzimuth, balHeight, balMass, balGravity,
+    balAirResist, balDragCoeff, balAirDensity, balRadius,
+    orbG, orbCentralMass, orbSatRadius, orbSatMass, orbAddMoon,
+    gyroSpinRate, gyroMass
+  };
+  const refs3dRef = useRef<any>(null);
+  const cameraCurrent = useRef({ radius: 34, phi: Math.PI / 3, theta: Math.PI / 4 });
+  const cameraTargetCurrent = useRef(new THREE.Vector3(0, 2, 0));
 
   // --- Canvas Refs ---
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -404,6 +447,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const adaptive3dRef = useRef<ReturnType<typeof createAdaptivePixelRatio> | null>(null);
   const animFrameId = useRef<number | null>(null);
   const stepRequestRef = useRef<boolean>(false);
 
@@ -418,37 +462,227 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
   const cameraSpherical = useRef({ radius: 28, phi: Math.PI / 3, theta: Math.PI / 4 });
   const cameraTarget = useRef(new THREE.Vector3(0, 2, 0));
 
-  // Initialize Three.js Scene
+  // Initialize Three.js Scene. The WebGL context exists only in the 3D view.
   useEffect(() => {
-    if (!canvasRef.current) return;
+    if (!is3DMode || !canvasRef.current) return;
 
     const width = canvasRef.current.clientWidth;
     const height = canvasRef.current.clientHeight;
 
+    const isLight = theme === 'light';
+    const bg = isLight ? 0xe8eff6 : 0x070b12;
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x030712);
-    scene.fog = new THREE.FogExp2(0x030712, 0.0006);
+    scene.background = new THREE.Color(bg);
+    scene.fog = new THREE.Fog(bg, 95, 300);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 5000);
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 800);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const adaptive3d = createAdaptivePixelRatio(renderer, () => ({
+      width: canvasRef.current?.clientWidth ?? width,
+      height: canvasRef.current?.clientHeight ?? height,
+    }));
+    adaptive3dRef.current = adaptive3d;
+    rendererRef.current = renderer;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.BasicShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = isLight ? 1.0 : 1.12;
     rendererRef.current = renderer;
 
     canvasRef.current.appendChild(renderer.domElement);
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
-    scene.add(ambientLight);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = isLight ? 0.5 : 0.65;
+    pmrem.dispose();
 
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 3.5);
-    dirLight.position.set(25, 45, 25);
-    dirLight.castShadow = true;
-    scene.add(dirLight);
+    scene.add(new THREE.HemisphereLight(0xffffff, isLight ? 0xdfe9f2 : 0x1a2739, 0.55));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    keyLight.position.set(18, 30, 14);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(512, 512);
+    keyLight.shadow.camera.left = -45;
+    keyLight.shadow.camera.right = 45;
+    keyLight.shadow.camera.top = 45;
+    keyLight.shadow.camera.bottom = -45;
+    keyLight.shadow.camera.near = 5;
+    keyLight.shadow.camera.far = 95;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.radius = 4;
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(isLight ? 0x7dd3fc : 0x38bdf8, 1.15);
+    rimLight.position.set(-22, 12, -18);
+    scene.add(rimLight);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
+    fillLight.position.set(-14, 8, 22);
+    scene.add(fillLight);
+
+    // Soft studio floor: real shadows, a fading grid, and a light pool. No hard square edge.
+    const groundGroup = new THREE.Group();
+    groundGroup.name = 'StageGround';
+    scene.add(groundGroup);
+    const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), new THREE.ShadowMaterial({ opacity: isLight ? 0.16 : 0.32 }));
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.receiveShadow = true;
+    groundGroup.add(shadowPlane);
+    const grid = new THREE.GridHelper(180, 36, isLight ? 0x9db8cc : 0x41648a, isLight ? 0xb9cfe0 : 0x24384e);
+    const gridMat = grid.material as THREE.LineBasicMaterial;
+    gridMat.transparent = true;
+    gridMat.opacity = isLight ? 0.35 : 0.5;
+    grid.position.y = 0.01;
+    groundGroup.add(grid);
+    const cnv = document.createElement('canvas');
+    cnv.width = cnv.height = 256;
+    const c2 = cnv.getContext('2d');
+    if (c2) {
+      const grd = c2.createRadialGradient(128, 128, 0, 128, 128, 128);
+      grd.addColorStop(0, 'rgba(255,255,255,0.55)');
+      grd.addColorStop(0.55, 'rgba(255,255,255,0.16)');
+      grd.addColorStop(1, 'rgba(255,255,255,0)');
+      c2.fillStyle = grd;
+      c2.fillRect(0, 0, 256, 256);
+    }
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(120, 120),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cnv), transparent: true, color: isLight ? 0xcfe4f5 : 0x33506e, depthWrite: false, opacity: 0.85 })
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.02;
+    groundGroup.add(glow);
+
+    // One shared material set for every 3D object.
+    const matBlue = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.16, metalness: 0.05 });
+    const matPurple = new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.2, metalness: 0.05 });
+    const matSat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.28, metalness: 0.15 });
+    const matMoon = new THREE.MeshStandardMaterial({ color: 0xb6c2d4, roughness: 0.55, metalness: 0.25 });
+    const matMetal = new THREE.MeshStandardMaterial({ color: 0x9fb2c8, roughness: 0.34, metalness: 0.85 });
+    const matDarkMetal = new THREE.MeshStandardMaterial({ color: 0x47597a, roughness: 0.42, metalness: 0.8 });
+    const matAmber = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.1 });
+    const matStar = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    const matHalo = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.16, depthWrite: false });
+    const trailBlue = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
+    const trailPurple = new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.85 });
+    const trailFaint = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.4 });
+    const trailIdeal = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45 });
+
+    // --- Ballistics objects (built once, moved each frame) ---
+    const balGroup = new THREE.Group();
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.5, 0.22, 48), matDarkMetal);
+    pad.position.y = 0.11;
+    pad.receiveShadow = true;
+    balGroup.add(pad);
+    const padRing = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.05, 10, 64), matMetal);
+    padRing.rotation.x = Math.PI / 2;
+    padRing.position.y = 0.24;
+    balGroup.add(padRing);
+    const barrelGroup = new THREE.Group();
+    balGroup.add(barrelGroup);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 3.4, 24), matMetal);
+    barrel.position.y = 1.7;
+    barrel.castShadow = true;
+    barrelGroup.add(barrel);
+    const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.35, 24), matDarkMetal);
+    muzzle.position.y = 3.3;
+    barrelGroup.add(muzzle);
+    const hubBall = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 24), matDarkMetal);
+    hubBall.castShadow = true;
+    barrelGroup.add(hubBall);
+    const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), matBlue);
+    ballMesh.castShadow = true;
+    balGroup.add(ballMesh);
+    const bTrail = makeTrailLine(600, trailBlue);
+    balGroup.add(bTrail.line);
+    const bIdeal = makeTrailLine(220, trailIdeal);
+    balGroup.add(bIdeal.line);
+    const sparkGeo = new THREE.BufferGeometry();
+    const sparkArr = new Float32Array(240 * 3);
+    for (let i = 0; i < 240; i++) sparkArr[i * 3 + 1] = -999;
+    const sparkAttr = new THREE.BufferAttribute(sparkArr, 3);
+    sparkAttr.setUsage(THREE.DynamicDrawUsage);
+    sparkGeo.setAttribute('position', sparkAttr);
+    const sparkPoints = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ color: 0xfbbf24, size: 0.22, transparent: true, opacity: 0.95, depthWrite: false }));
+    sparkPoints.frustumCulled = false;
+    balGroup.add(sparkPoints);
+    scene.add(balGroup);
+
+    // --- Orbital objects ---
+    const orbGroup = new THREE.Group();
+    const starMesh = new THREE.Mesh(new THREE.SphereGeometry(4, 48, 32), matStar);
+    orbGroup.add(starMesh);
+    const haloMesh = new THREE.Mesh(new THREE.SphereGeometry(6.6, 48, 32), matHalo);
+    orbGroup.add(haloMesh);
+    const satMesh = new THREE.Mesh(new THREE.SphereGeometry(1.2, 48, 32), matSat);
+    satMesh.castShadow = true;
+    orbGroup.add(satMesh);
+    const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 24), matMoon);
+    orbGroup.add(moonMesh);
+    const orbTrail = makeTrailLine(600, trailBlue);
+    orbGroup.add(orbTrail.line);
+    const moonTrail = makeTrailLine(400, trailPurple);
+    orbGroup.add(moonTrail.line);
+    const ringPts: THREE.Vector3[] = [];
+    for (let i = 0; i < 128; i++) { const a = (i / 128) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
+    const ringLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ringPts), trailFaint);
+    ringLine.frustumCulled = false;
+    orbGroup.add(ringLine);
+    scene.add(orbGroup);
+
+    // --- Gyroscope objects: stand, then precession > tilt > spin > disc ---
+    const gyroGroup = new THREE.Group();
+    const gBase = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.95, 0.3, 48), matDarkMetal);
+    gBase.position.y = 0.15;
+    gBase.castShadow = true;
+    gBase.receiveShadow = true;
+    gyroGroup.add(gBase);
+    const gPole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 4.0, 24), matMetal);
+    gPole.position.y = 2.15;
+    gPole.castShadow = true;
+    gyroGroup.add(gPole);
+    const gTop = new THREE.Mesh(new THREE.SphereGeometry(0.3, 32, 24), matMetal);
+    gTop.position.y = 4.15;
+    gyroGroup.add(gTop);
+    const sweepRing = new THREE.Mesh(new THREE.TorusGeometry(3.3, 0.025, 8, 96), trailFaint);
+    sweepRing.rotation.x = Math.PI / 2;
+    sweepRing.position.y = 4.15;
+    gyroGroup.add(sweepRing);
+    const precGroup = new THREE.Group();
+    precGroup.position.y = 4.15;
+    gyroGroup.add(precGroup);
+    const tiltGroup = new THREE.Group();
+    tiltGroup.rotation.z = 0.42;
+    precGroup.add(tiltGroup);
+    const spinGroup = new THREE.Group();
+    tiltGroup.add(spinGroup);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 0.35, 64), matPurple);
+    disc.castShadow = true;
+    spinGroup.add(disc);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.09, 16, 96), matMetal);
+    rim.rotation.x = Math.PI / 2;
+    rim.castShadow = true;
+    spinGroup.add(rim);
+    for (let i = 0; i < 3; i++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.12, 0.14), matMetal);
+      spoke.rotation.y = (i * Math.PI) / 3;
+      spinGroup.add(spoke);
+    }
+    const gHub = new THREE.Mesh(new THREE.SphereGeometry(0.38, 32, 24), matMetal);
+    spinGroup.add(gHub);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.24, 24, 18), matAmber);
+    knob.position.set(2.5, 0.28, 0);
+    spinGroup.add(knob);
+    scene.add(gyroGroup);
+
+    refs3dRef.current = {
+      ballistics: { group: balGroup, ball: ballMesh, barrelGroup, trail: bTrail, ideal: bIdeal, sparkAttr },
+      orbital: { group: orbGroup, sat: satMesh, moon: moonMesh, ring: ringLine, trail: orbTrail, moonTrail },
+      gyroscope: { group: gyroGroup, prec: precGroup, spin: spinGroup }
+    };
 
     updateCameraPosition();
 
@@ -456,9 +690,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       if (!canvasRef.current || !rendererRef.current || !cameraRef.current) return;
       const w = canvasRef.current.clientWidth;
       const h = canvasRef.current.clientHeight;
-      cameraRef.current.aspect = w / h;
-      cameraRef.current.updateProjectionMatrix();
+      // Cap the pixel ratio. A ratio of 2 on a big screen made the drawing
+      // surface 4x larger than a phone canvas and dropped the frame rate
+      // to about 12 FPS on the desktop test after a resize.
       rendererRef.current.setSize(w, h);
+      adaptive3d.sync();
+      adaptive3d.reset();
     };
 
     window.addEventListener('resize', handleResize);
@@ -466,104 +703,107 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     return () => {
       window.removeEventListener('resize', handleResize);
       if (animFrameId.current) cancelAnimationFrame(animFrameId.current);
-      if (rendererRef.current && rendererRef.current.domElement) {
-        rendererRef.current.domElement.remove();
-      }
+      animFrameId.current = null;
+      releaseRenderer(rendererRef.current, sceneRef.current);
+      refs3dRef.current = null;
+      sceneRef.current = null;
+      rendererRef.current = null;
+      cameraRef.current = null;
+      sparkDataRef.current = [];
     };
-  }, []);
+  }, [is3DMode]);
 
   const updateCameraPosition = () => {
     if (!cameraRef.current) return;
-    const { radius, phi, theta } = cameraSpherical.current;
-    const x = radius * Math.sin(phi) * Math.sin(theta) + cameraTarget.current.x;
-    const y = radius * Math.cos(phi) + cameraTarget.current.y;
-    const z = radius * Math.sin(phi) * Math.cos(theta) + cameraTarget.current.z;
+    const { radius, phi, theta } = cameraCurrent.current;
+    const t = cameraTargetCurrent.current;
+    const x = radius * Math.sin(phi) * Math.sin(theta) + t.x;
+    const y = radius * Math.cos(phi) + t.y;
+    const z = radius * Math.sin(phi) * Math.cos(theta) + t.z;
     cameraRef.current.position.set(x, y, z);
-    cameraRef.current.lookAt(cameraTarget.current);
+    cameraRef.current.lookAt(t);
   };
 
   useEffect(() => {
     if (cameraView === 'top') {
-      cameraSpherical.current = { radius: 35, phi: 0.05, theta: 0 };
+      cameraSpherical.current = { radius: 42, phi: 0.12, theta: 0 };
       cameraTarget.current.set(0, 0, 0);
     } else if (cameraView === 'side') {
-      cameraSpherical.current = { radius: 30, phi: Math.PI / 2 - 0.05, theta: 0 };
-      cameraTarget.current.set(0, 4, 0);
+      cameraSpherical.current = { radius: 34, phi: Math.PI / 2 - 0.06, theta: 0 };
+      cameraTarget.current.set(0, 3, 0);
     } else if (cameraView === 'orbit') {
       cameraSpherical.current = { radius: 28, phi: Math.PI / 3, theta: Math.PI / 4 };
       cameraTarget.current.set(0, 2, 0);
     }
-    updateCameraPosition();
   }, [cameraView]);
 
   const handleRecenterCamera = () => {
     cameraTarget.current.set(0, 2, 0);
     cameraSpherical.current = { radius: 28, phi: Math.PI / 3, theta: Math.PI / 4 };
     setCameraView('orbit');
-    updateCameraPosition();
   };
 
-  // 3D Orbit Drag Controls
+  // 3D Orbit Drag Controls (mouse and touch, with pinch zoom)
   useEffect(() => {
     const dom = canvasRef.current;
     if (!dom) return;
-
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 0 && !e.shiftKey) {
-        isDraggingCam.current = true;
-        isPanningCam.current = false;
-      } else if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
-        isDraggingCam.current = true;
-        isPanningCam.current = true;
-      }
-      previousMousePosition.current = { x: e.clientX, y: e.clientY };
+    const pointers = new Map<number, { x: number; y: number }>();
+    let lastPinch = 0;
+    const onDown = (e: PointerEvent) => {
+      try { dom.setPointerCapture(e.pointerId); } catch { /* already released */ }
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     };
-
-    const onMouseMove = (e: MouseEvent) => {
-      if (!isDraggingCam.current) return;
-      const deltaX = e.clientX - previousMousePosition.current.x;
-      const deltaY = e.clientY - previousMousePosition.current.y;
-
-      if (isPanningCam.current && cameraRef.current) {
-        const panSpeed = cameraSpherical.current.radius * 0.0015;
-        const right = new THREE.Vector3().crossVectors(cameraRef.current.up, cameraRef.current.position.clone().sub(cameraTarget.current)).normalize();
-        const up = cameraRef.current.up.clone();
-
-        const pan = right.multiplyScalar(-deltaX * panSpeed).add(up.multiplyScalar(deltaY * panSpeed));
-        cameraTarget.current.add(pan);
+    const onMove = (e: PointerEvent) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2) {
+        const pts = [...pointers.values()];
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (lastPinch > 0 && d > 0) cameraSpherical.current.radius = clampRadius(cameraSpherical.current.radius * (lastPinch / d));
+        lastPinch = d;
+        return;
+      }
+      lastPinch = 0;
+      const wantPan = e.pointerType === 'mouse' && ((e.buttons & 2) !== 0 || e.shiftKey);
+      if (wantPan) {
+        const { theta } = cameraSpherical.current;
+        const speed = cameraSpherical.current.radius * 0.0016;
+        const right = new THREE.Vector3(Math.cos(theta), 0, -Math.sin(theta));
+        cameraTarget.current.addScaledVector(right, -dx * speed);
+        cameraTarget.current.y = Math.max(-10, Math.min(40, cameraTarget.current.y + dy * speed));
       } else {
-        cameraSpherical.current.theta -= deltaX * 0.007;
-        cameraSpherical.current.phi = Math.max(0.05, Math.min(Math.PI - 0.05, cameraSpherical.current.phi - deltaY * 0.007));
+        cameraSpherical.current.theta -= dx * 0.006;
+        cameraSpherical.current.phi = Math.max(0.08, Math.min(Math.PI - 0.08, cameraSpherical.current.phi - dy * 0.006));
       }
-
-      previousMousePosition.current = { x: e.clientX, y: e.clientY };
-      updateCameraPosition();
     };
-
-    const onMouseUp = () => {
-      isDraggingCam.current = false;
-      isPanningCam.current = false;
+    const onUp = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) lastPinch = 0;
     };
-
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const zoomFactor = e.deltaY > 0 ? 1.08 : 0.92;
-      cameraSpherical.current.radius = Math.max(2, Math.min(800, cameraSpherical.current.radius * zoomFactor));
-      updateCameraPosition();
+      cameraSpherical.current.radius = clampRadius(cameraSpherical.current.radius * (e.deltaY > 0 ? 1.09 : 0.92));
     };
-
-    dom.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    const onCtx = (e: Event) => e.preventDefault();
+    dom.addEventListener('pointerdown', onDown);
+    dom.addEventListener('pointermove', onMove);
+    dom.addEventListener('pointerup', onUp);
+    dom.addEventListener('pointercancel', onUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
-
+    dom.addEventListener('contextmenu', onCtx);
     return () => {
-      dom.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      dom.removeEventListener('pointerdown', onDown);
+      dom.removeEventListener('pointermove', onMove);
+      dom.removeEventListener('pointerup', onUp);
+      dom.removeEventListener('pointercancel', onUp);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('contextmenu', onCtx);
     };
   }, []);
+
 
   const triggerSparks = (pos: THREE.Vector3, count = 25) => {
     const sparks = [];
@@ -604,9 +844,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     if (activeMode === 'ballistics') {
       const radA = (balAngle * Math.PI) / 180;
       const radAz = (balAzimuth * Math.PI) / 180;
-      const vx = balVelocity * Math.cos(radA) * (balAzimuth === 0 ? 1 : Math.sin(radAz));
+      const vx = balVelocity * Math.cos(radA) * Math.cos(radAz);
       const vy = balVelocity * Math.sin(radA);
-      const vz = balVelocity * Math.cos(radA) * (balAzimuth === 0 ? 0 : Math.cos(radAz));
+      const vz = balVelocity * Math.cos(radA) * Math.sin(radAz);
 
       simState.current.ballistics = {
         pos: new THREE.Vector3(0, balHeight, 0),
@@ -638,12 +878,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         trail: []
       };
     } else if (activeMode === 'orbital') {
+      const satSpeed = Math.sqrt(Math.max(1, orbG * orbCentralMass) / Math.max(1, orbSatRadius));
+      const moonSpeed = satSpeed + Math.sqrt(Math.max(0.1, orbG * Math.max(0.1, orbSatMass)) / 5);
       simState.current.orbital = {
         centralPos: new THREE.Vector3(0, 0, 0),
         satPos: new THREE.Vector3(orbSatRadius, 0, 0),
-        satVel: new THREE.Vector3(0, 0, orbSatVelocity),
+        satVel: new THREE.Vector3(0, 0, satSpeed),
         moonPos: new THREE.Vector3(orbSatRadius + 5, 0, 0),
-        moonVel: new THREE.Vector3(0, 0, orbSatVelocity + 8.5),
+        moonVel: new THREE.Vector3(0, 0, moonSpeed),
         trail: [],
         moonTrail: []
       };
@@ -738,6 +980,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     gyroMass
   ]);
 
+  // Telemetry text updates at most about 11 times a second. Sending a new
+  // object every frame re-renders the whole page 60 times a second and
+  // steals frame time from the 3D canvas. The 2D loop already throttled;
+  // the 3D loop did not, which is why the gyroscope slowed down over time.
+  const lastTeleRef = useRef(0);
   const updateTelemetryState = (
     time: number,
     ke: number,
@@ -747,6 +994,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     aMag: number,
     customs?: { custom1Name?: string; custom1Val?: string; custom2Name?: string; custom2Val?: string; custom3Name?: string; custom3Val?: string }
   ) => {
+    const now = performance.now();
+    if (now - lastTeleRef.current < 90) return;
+    lastTeleRef.current = now;
     setTelemetry({
       time,
       kineticE: Math.max(0, ke),
@@ -770,173 +1020,223 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
   // 3D THREE.JS ANIMATION LOOP
   // ---------------------------------------------------------------------------
   useEffect(() => {
+    if (!is3DMode) return;
+
     let lastTime = performance.now();
+    const idealVecs: THREE.Vector3[] = Array.from({ length: 220 }, () => new THREE.Vector3());
+    const UP = new THREE.Vector3(0, 1, 0);
+    const tmp = new THREE.Vector3();
+    const accVec = new THREE.Vector3();
 
     const animate = (now: number) => {
       animFrameId.current = requestAnimationFrame(animate);
 
+      if (!pageVisible.current) {
+        lastTime = now;
+        return;
+      }
+
       const delta = (now - lastTime) / 1000;
       lastTime = now;
 
-      let dt = Math.min(delta, 0.1) * simSpeed;
-      if (!isPlaying && !stepRequestRef.current) dt = 0;
+      const live = liveRef.current;
+      let dt = Math.min(delta, 0.1) * (live.isPlaying ? live.simSpeed : 0);
+      if (!live.isPlaying && stepRequestRef.current) dt = Math.min(delta, 0.1) * live.simSpeed;
       stepRequestRef.current = false;
 
       if (!simState.current.time) simState.current.time = 0;
       simState.current.time += dt;
-
       const simTime = simState.current.time;
 
-      if (sceneRef.current) {
-        const simGroup = sceneRef.current.getObjectByName('SimGroup');
-        if (simGroup) sceneRef.current.remove(simGroup);
-      }
+      // Smooth camera: ease the current values toward the goal values.
+      const goal = cameraSpherical.current;
+      const cur = cameraCurrent.current;
+      const ease = 1 - Math.exp(-Math.min(delta, 0.1) * 7);
+      cur.radius += (goal.radius - cur.radius) * ease;
+      cur.phi += (goal.phi - cur.phi) * ease;
+      const thetaDiff = ((goal.theta - cur.theta + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      cur.theta += thetaDiff * ease;
+      cameraTargetCurrent.current.lerp(cameraTarget.current, ease);
+      updateCameraPosition();
 
-      const simGroup = new THREE.Group();
-      simGroup.name = 'SimGroup';
-      if (sceneRef.current) sceneRef.current.add(simGroup);
+      const G = refs3dRef.current;
+      if (!G) return;
+      G.ballistics.group.visible = live.activeMode === 'ballistics';
+      G.orbital.group.visible = live.activeMode === 'orbital';
+      G.gyroscope.group.visible = live.activeMode === 'gyroscope';
 
       // 1. BALLISTICS (3D)
-      if (activeMode === 'ballistics' && is3DMode) {
+      if (live.activeMode === 'ballistics') {
         const bState = simState.current.ballistics;
-        if (bState && !bState.hitGround && dt > 0) {
-          const area = Math.PI * balRadius * balRadius;
-          const kDrag = balAirResist ? 0.5 * balAirDensity * balDragCoeff * area : 0;
-
-          const calcAcc = (v: THREE.Vector3) => {
-            const speed = v.length();
-            if (speed < 0.0001) return new THREE.Vector3(0, -balGravity, 0);
-            const dragAccMag = (kDrag / balMass) * speed * speed;
-            const dragAcc = v.clone().normalize().multiplyScalar(-dragAccMag);
-            dragAcc.y -= balGravity;
-            return dragAcc;
-          };
-
-          const subDt = dt / 20;
-          for (let s = 0; s < 20; s++) {
-            if (bState.hitGround) break;
-            const pos = bState.pos;
-            const vel = bState.vel;
-
-            const acc = calcAcc(vel);
-            vel.addScaledVector(acc, subDt);
-            pos.addScaledVector(vel, subDt);
-            bState.acc = acc;
-
-            if (pos.y <= balRadius) {
-              pos.y = balRadius;
-              vel.set(0, 0, 0);
-              bState.hitGround = true;
-              triggerSparks(pos.clone(), 30);
-              break;
-            }
-          }
-          if (bState.trail.length === 0 || bState.trail[bState.trail.length - 1].distanceTo(bState.pos) > 0.3) {
-            bState.trail.push(bState.pos.clone());
-          }
-        }
-
+        const B = G.ballistics;
         if (bState) {
-          const sphereGeo = new THREE.SphereGeometry(balRadius, 32, 32);
-          const sphereMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.2, metalness: 0.8 });
-          const projectileMesh = new THREE.Mesh(sphereGeo, sphereMat);
-          projectileMesh.position.copy(bState.pos);
-          simGroup.add(projectileMesh);
-
-          if (showTrails && bState.trail.length > 1) {
-            const lineGeo = new THREE.BufferGeometry().setFromPoints(bState.trail);
-            const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 3 });
-            simGroup.add(new THREE.Line(lineGeo, lineMat));
-          }
-        }
-      }
-
-      // 2. ORBITAL (3D)
-      else if (activeMode === 'orbital' && is3DMode) {
-        const oState = simState.current.orbital;
-        if (oState && dt > 0) {
-          const subDt = dt / 20;
-          for (let s = 0; s < 20; s++) {
-            const rVec = oState.satPos.clone().sub(oState.centralPos);
-            const r = rVec.length();
-            if (r > 0.5) {
-              const accMag = (orbG * orbCentralMass) / (r * r);
-              const acc = rVec.normalize().multiplyScalar(-accMag);
-              oState.satVel.addScaledVector(acc, subDt);
-              oState.satPos.addScaledVector(oState.satVel, subDt);
+          if (!bState.hitGround && dt > 0) {
+            const area = Math.PI * live.balRadius * live.balRadius;
+            const kDrag = live.balAirResist ? 0.5 * live.balAirDensity * live.balDragCoeff * area : 0;
+            const calcAcc = (v: THREE.Vector3) => {
+              const speed = v.length();
+              if (speed < 0.0001) return new THREE.Vector3(0, -live.balGravity, 0);
+              const dragAcc = v.clone().normalize().multiplyScalar(-(kDrag / Math.max(0.05, live.balMass)) * speed * speed);
+              dragAcc.y -= live.balGravity;
+              return dragAcc;
+            };
+            const subDt = dt / 20;
+            for (let step = 0; step < 20; step++) {
+              if (bState.hitGround) break;
+              const acc = calcAcc(bState.vel);
+              bState.vel.addScaledVector(acc, subDt);
+              bState.pos.addScaledVector(bState.vel, subDt);
+              bState.acc = acc;
+              if (bState.pos.y <= live.balRadius) {
+                bState.pos.y = live.balRadius;
+                bState.vel.set(0, 0, 0);
+                bState.hitGround = true;
+                triggerSparks(bState.pos.clone(), 30);
+                break;
+              }
+            }
+            if (bState.trail.length === 0 || bState.trail[bState.trail.length - 1].distanceTo(bState.pos) > 0.3) {
+              bState.trail.push(bState.pos.clone());
+              if (bState.trail.length > 600) bState.trail.shift();
             }
           }
-          if (showTrails) {
-            oState.trail.push(oState.satPos.clone());
-            if (oState.trail.length > 400) oState.trail.shift();
+
+          const az = (live.balAzimuth * Math.PI) / 180;
+          const el = (live.balAngle * Math.PI) / 180;
+          B.barrelGroup.position.set(0, Math.max(0.6, live.balHeight), 0);
+          B.barrelGroup.quaternion.setFromUnitVectors(UP, new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)).normalize());
+          B.ball.position.copy(bState.pos);
+          B.ball.scale.setScalar(Math.max(0.05, live.balRadius));
+
+          B.trail.line.visible = live.showTrails;
+          B.ideal.line.visible = live.showTrails;
+          if (live.showTrails) {
+            pushTrail(B.trail, bState.trail);
+            const vx = live.balVelocity * Math.cos(el) * Math.cos(az);
+            const vy = live.balVelocity * Math.sin(el);
+            const vz = live.balVelocity * Math.cos(el) * Math.sin(az);
+            const g = Math.max(0.1, live.balGravity);
+            const tMax = (vy + Math.sqrt(vy * vy + 2 * g * live.balHeight)) / g;
+            let n = 0;
+            for (let i = 0; i < 220; i++) {
+              const t = (i / 219) * tMax;
+              const y = live.balHeight + vy * t - 0.5 * g * t * t;
+              if (y < 0) break;
+              idealVecs[n++].set(vx * t, y, vz * t);
+            }
+            pushTrail(B.ideal, idealVecs.slice(0, n));
           }
-        }
 
-        if (oState) {
-          const starGeo = new THREE.SphereGeometry(4, 32, 32);
-          const starMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-          simGroup.add(new THREE.Mesh(starGeo, starMat));
-
-          const satGeo = new THREE.SphereGeometry(1.2, 32, 32);
-          const satMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8 });
-          const satMesh = new THREE.Mesh(satGeo, satMat);
-          satMesh.position.copy(oState.satPos);
-          simGroup.add(satMesh);
-
-          if (showTrails && oState.trail.length > 1) {
-            const lineGeo = new THREE.BufferGeometry().setFromPoints(oState.trail);
-            simGroup.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
+          const sd = sparkDataRef.current;
+          if (dt > 0) {
+            for (let i = sd.length - 1; i >= 0; i--) {
+              const sp = sd[i];
+              sp.life -= dt * 1.3;
+              if (sp.life <= 0) { sd.splice(i, 1); continue; }
+              sp.vel.y -= 6 * dt;
+              sp.pos.addScaledVector(sp.vel, dt);
+              if (sp.pos.y < 0.08) { sp.pos.y = 0.08; sp.vel.y *= -0.35; sp.vel.x *= 0.7; sp.vel.z *= 0.7; }
+            }
           }
+          const sArr = B.sparkAttr.array as Float32Array;
+          for (let i = 0; i < 240; i++) {
+            if (i < sd.length) { sArr[i * 3] = sd[i].pos.x; sArr[i * 3 + 1] = sd[i].pos.y; sArr[i * 3 + 2] = sd[i].pos.z; }
+            else sArr[i * 3 + 1] = -999;
+          }
+          B.sparkAttr.needsUpdate = true;
+
+          const spd = bState.vel.length();
+          updateTelemetryState(simTime, 0.5 * live.balMass * spd * spd, live.balMass * live.balGravity * bState.pos.y, bState.pos, spd, live.balGravity, {
+            custom1Name: 'Speed', custom1Val: `${spd.toFixed(2)} m/s`,
+            custom2Name: 'Height', custom2Val: `${bState.pos.y.toFixed(2)} m`,
+            custom3Name: 'Range', custom3Val: `${Math.hypot(bState.pos.x, bState.pos.z).toFixed(2)} m`
+          });
         }
       }
-
-      // 3. GYROSCOPE (3D)
-      else if (activeMode === 'gyroscope' && is3DMode) {
-        const gState = simState.current.gyro;
-        if (gState && dt > 0) {
-          const torque = gyroMass * 9.81 * 3.0; // mgr
-          const I = 0.5 * gyroMass * 1.5 * 1.5; // 1/2 m r^2
-          const precFreq = torque / (I * gyroSpinRate);
-
-          gState.precessionAngle += precFreq * dt;
-          gState.spinAngle += gyroSpinRate * dt;
+      // 2. ORBITAL (3D)
+      else if (live.activeMode === 'orbital') {
+        const oState = simState.current.orbital;
+        const O = G.orbital;
+        if (oState) {
+          if (dt > 0) {
+            const steps = Math.min(40, Math.max(1, Math.round(dt / 0.004)));
+            const h = dt / steps;
+            const mu = Math.max(1, live.orbG * live.orbCentralMass);
+            for (let step = 0; step < steps; step++) {
+              tmp.copy(oState.satPos).sub(oState.centralPos);
+              const r = Math.max(0.5, tmp.length());
+              oState.satVel.addScaledVector(tmp.normalize(), -(mu / (r * r)) * h);
+              oState.satPos.addScaledVector(oState.satVel, h);
+              if (live.orbAddMoon && oState.moonPos) {
+                accVec.set(0, 0, 0);
+                tmp.copy(oState.moonPos).sub(oState.centralPos);
+                const rm = Math.max(0.5, tmp.length());
+                accVec.addScaledVector(tmp.normalize(), -(mu / (rm * rm)));
+                tmp.copy(oState.moonPos).sub(oState.satPos);
+                const rd = Math.max(0.3, tmp.length());
+                accVec.addScaledVector(tmp.normalize(), -(Math.max(0.1, live.orbG * live.orbSatMass) / (rd * rd)));
+                oState.moonVel.addScaledVector(accVec, h);
+                oState.moonPos.addScaledVector(oState.moonVel, h);
+              }
+            }
+            if (live.showTrails) {
+              oState.trail.push(oState.satPos.clone());
+              if (oState.trail.length > 600) oState.trail.shift();
+              if (oState.moonTrail) {
+                oState.moonTrail.push(oState.moonPos.clone());
+                if (oState.moonTrail.length > 400) oState.moonTrail.shift();
+              }
+            }
+          }
+          O.sat.position.copy(oState.satPos);
+          O.moon.visible = !!live.orbAddMoon;
+          if (oState.moonPos) O.moon.position.copy(oState.moonPos);
+          O.ring.scale.setScalar(Math.max(1, live.orbSatRadius));
+          O.trail.line.visible = live.showTrails;
+          O.moonTrail.line.visible = live.showTrails && !!live.orbAddMoon;
+          O.ring.visible = live.showTrails;
+          if (live.showTrails) {
+            pushTrail(O.trail, oState.trail);
+            if (oState.moonTrail) pushTrail(O.moonTrail, oState.moonTrail);
+          }
+          const rNow = Math.max(0.5, oState.satPos.distanceTo(oState.centralPos));
+          const mu = Math.max(1, live.orbG * live.orbCentralMass);
+          const period = 2 * Math.PI * Math.sqrt((rNow * rNow * rNow) / mu);
+          updateTelemetryState(simTime, 0.5 * live.orbSatMass * oState.satVel.lengthSq(), (mu * live.orbSatMass) / rNow, oState.satPos, oState.satVel.length(), mu / (rNow * rNow), {
+            custom1Name: 'Orbital Speed', custom1Val: `${oState.satVel.length().toFixed(2)} m/s`,
+            custom2Name: 'Orbital Period', custom2Val: `${period.toFixed(1)} s`,
+            custom3Name: 'Distance', custom3Val: `${rNow.toFixed(1)} m`
+          });
         }
-
+      }
+      // 3. GYROSCOPE (3D)
+      else if (live.activeMode === 'gyroscope') {
+        const gState = simState.current.gyro;
+        const Gy = G.gyroscope;
         if (gState) {
-          const rotorGroup = new THREE.Group();
-          const precAngle = gState.precessionAngle;
-          rotorGroup.position.set(3.0 * Math.sin(precAngle), 2.0, 3.0 * Math.cos(precAngle));
-
-          const diskGeo = new THREE.CylinderGeometry(2.5, 2.5, 0.4, 32);
-          const diskMat = new THREE.MeshStandardMaterial({ color: 0xa855f7, metalness: 0.8, roughness: 0.2 });
-          const diskMesh = new THREE.Mesh(diskGeo, diskMat);
-          diskMesh.rotation.x = Math.PI / 2;
-          diskMesh.rotation.z = gState.spinAngle;
-          rotorGroup.add(diskMesh);
-
-          // Support Stand
-          const standGeo = new THREE.CylinderGeometry(0.2, 0.2, 4.0, 16);
-          const standMat = new THREE.MeshStandardMaterial({ color: 0x64748b });
-          const standMesh = new THREE.Mesh(standGeo, standMat);
-          standMesh.position.set(0, 2.0, 0);
-          simGroup.add(standMesh);
-
-          simGroup.add(rotorGroup);
-
-          updateTelemetryState(simTime, 0.5 * (0.5 * gyroMass * 1.5 * 1.5) * gyroSpinRate * gyroSpinRate, gyroMass * 9.81 * 2.0, new THREE.Vector3(3.0 * Math.sin(precAngle), 2.0, 3.0 * Math.cos(precAngle)), gyroSpinRate, 9.81, {
+          if (dt > 0) {
+            const torque = live.gyroMass * 9.81 * 3.0;
+            const inertia = 0.5 * live.gyroMass * 2.5 * 2.5;
+            const precFreq = torque / Math.max(0.1, inertia * Math.max(1, live.gyroSpinRate));
+            gState.precessionAngle += precFreq * dt;
+            gState.spinAngle += live.gyroSpinRate * dt;
+          }
+          Gy.prec.rotation.y = gState.precessionAngle;
+          Gy.spin.rotation.y = gState.spinAngle;
+          updateTelemetryState(simTime, 0.5 * (0.5 * live.gyroMass * 2.5 * 2.5) * live.gyroSpinRate * live.gyroSpinRate, live.gyroMass * 9.81 * 2.0, new THREE.Vector3(0, 4.15, 0), live.gyroSpinRate, 9.81, {
             custom1Name: 'Spin Rate ω_s',
-            custom1Val: `${gyroSpinRate.toFixed(1)} rad/s`,
+            custom1Val: `${live.gyroSpinRate.toFixed(1)} rad/s`,
             custom2Name: 'Precession Freq Ω_p',
-            custom2Val: `${((gyroMass * 9.81 * 3.0) / (0.5 * gyroMass * 1.5 * 1.5 * gyroSpinRate)).toFixed(3)} rad/s`,
+            custom2Val: `${((live.gyroMass * 9.81 * 3.0) / (0.5 * live.gyroMass * 2.5 * 2.5 * Math.max(1, live.gyroSpinRate))).toFixed(3)} rad/s`,
             custom3Name: 'Angular Momentum L',
-            custom3Val: `${(0.5 * gyroMass * 1.5 * 1.5 * gyroSpinRate).toFixed(2)} kg·m²/s`
+            custom3Val: `${(0.5 * live.gyroMass * 2.5 * 2.5 * live.gyroSpinRate).toFixed(2)} kg·m²/s`
           });
         }
       }
 
-      // Render 3D Scene
       if (rendererRef.current && sceneRef.current && cameraRef.current && is3DMode) {
         rendererRef.current.render(sceneRef.current, cameraRef.current);
+        adaptive3dRef.current?.feed(now);
       }
     };
 
@@ -944,30 +1244,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
 
     return () => {
       if (animFrameId.current) cancelAnimationFrame(animFrameId.current);
+      animFrameId.current = null;
     };
-  }, [
-    activeMode,
-    isPlaying,
-    simSpeed,
-    showVectors,
-    showTrails,
-    is3DMode,
-    balVelocity,
-    balAngle,
-    balAzimuth,
-    balHeight,
-    balGravity,
-    balAirResist,
-    balDragCoeff,
-    balAirDensity,
-    balRadius,
-    orbG,
-    orbCentralMass,
-    orbSatRadius,
-    orbSatVelocity,
-    gyroSpinRate,
-    gyroMass
-  ]);
+  }, [is3DMode]);
 
   // ---------------------------------------------------------------------------
   // 2D HTML5 CANVAS RENDER LOOP
@@ -980,9 +1259,28 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     if (!ctx) return;
 
     let frameId: number;
+    let lastClock = performance.now();
+    let lastDraw = lastClock;
+    let lastTele = 0;
 
     const render2D = () => {
       frameId = requestAnimationFrame(render2D);
+
+      // Do no work at all while the tab is in the background.
+      if (!pageVisible.current) {
+        lastClock = performance.now();
+        return;
+      }
+
+      // The 2D view keeps its own clock so its scenes animate on their own.
+      const live2 = liveRef.current;
+      const clockNow = performance.now();
+      const clockDt = Math.min((clockNow - lastClock) / 1000, 0.1) * (live2.isPlaying ? live2.simSpeed : 0);
+      const drawDt = Math.min((clockNow - lastDraw) / 1000, 0.1);
+      const teleDue = clockNow - lastTele > 90;
+      if (teleDue) lastTele = clockNow;
+      lastClock = clockNow;
+      simState.current.time = (simState.current.time || 0) + clockDt;
 
       const dpr = window.devicePixelRatio || 1;
       const width = canvas.parentElement?.clientWidth || window.innerWidth;
@@ -996,21 +1294,63 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // Deep Space Canvas Background
-      ctx.fillStyle = '#030712';
+      const tele = (...args: Parameters<typeof updateTelemetryState>) => {
+        if (teleDue) updateTelemetryState(...args);
+      };
+
+      const isLight2 = live2.theme === 'light';
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+      if (isLight2) { bgGrad.addColorStop(0, '#eef3f8'); bgGrad.addColorStop(1, '#dbe7f2'); }
+      else { bgGrad.addColorStop(0, '#070b12'); bgGrad.addColorStop(1, '#0a1220'); }
+      ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
       const centerX = width * 0.5;
       const centerY = height * 0.5;
+      const U = Math.max(0.55, Math.min(1, Math.min(width, height) / 560));
+      const topSafe = height * 0.16;
+      const bottomSafe = height * 0.3;
+      const darkLine = isLight2 ? '#5b7186' : '#94a3b8';
+      const showVectors = live2.showVectors;
+      const showTrails = live2.showTrails;
+      const rr = (x: number, y: number, w: number, h: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.closePath();
+      };
+      const arrow2 = (x1: number, y1: number, x2: number, y2: number, color: string) => {
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - 10 * Math.cos(ang - 0.42), y2 - 10 * Math.sin(ang - 0.42));
+        ctx.lineTo(x2 - 10 * Math.cos(ang + 0.42), y2 - 10 * Math.sin(ang + 0.42));
+        ctx.closePath(); ctx.fill();
+      };
+
+      if (live2.showGrid) {
+        ctx.strokeStyle = isLight2 ? 'rgba(91,113,134,0.10)' : 'rgba(148,163,184,0.07)';
+        ctx.lineWidth = 1;
+        const gs = 36 * U;
+        ctx.beginPath();
+        for (let x = (width / 2) % gs; x < width; x += gs) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
+        for (let y = (height / 2) % gs; y < height; y += gs) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
+        ctx.stroke();
+      }
 
       // =======================================================================
       // 1. LEVER & MECHANICAL ADVANTAGE
       // =======================================================================
       if (activeMode === 'lever') {
         const fulcrumX = centerX;
-        const fulcrumY = centerY + 40;
-        const beamLen = 380;
-        const pxPerM = 80;
+        const fulcrumY = centerY + 30 * U;
+        const beamLen = Math.min(380, width - 40) * U;
+        const pxPerM = (beamLen / 2) / 2.6;
 
         // Fulcrum Triangle
         ctx.fillStyle = '#64748b';
@@ -1033,30 +1373,28 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
 
         // Wooden Beam
         ctx.fillStyle = '#b45309';
-        ctx.fillRect(-beamLen / 2, -10, beamLen, 20);
+        rr(-beamLen / 2, -10 * U, beamLen, 20 * U, 6 * U); ctx.fill();
         ctx.strokeStyle = '#d97706';
         ctx.lineWidth = 2;
-        ctx.strokeRect(-beamLen / 2, -10, beamLen, 20);
+        rr(-beamLen / 2, -10 * U, beamLen, 20 * U, 6 * U); ctx.stroke();
 
         // Load Box (Left side)
-        const loadPx = -levLoadDist * pxPerM;
+        const loadPx = Math.max(-beamLen / 2 + 30 * U, Math.min(-10 * U, -levLoadDist * pxPerM));
         ctx.fillStyle = '#ef4444';
-        ctx.fillRect(loadPx - 25, -50, 50, 40);
+        rr(loadPx - 25 * U, -52 * U, 50 * U, 42 * U, 7 * U); ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 12px sans-serif';
+        ctx.font = `bold ${12 * U}px sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillText(`${levLoadMass} kg`, loadPx, -26);
+        ctx.fillText(`${levLoadMass} kg`, loadPx, -28 * U);
 
         // Effort Force Arrow (Right side)
-        const effortPx = levEffortDist * pxPerM;
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(effortPx, -10);
-        ctx.lineTo(effortPx, 40);
-        ctx.stroke();
+        const effortPx = Math.min(beamLen / 2 - 8 * U, levEffortDist * pxPerM);
+        if (showVectors) arrow2(effortPx, -62 * U, effortPx, -12 * U, '#38bdf8');
 
         ctx.restore();
+
+        ctx.strokeStyle = darkLine; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(fulcrumX - beamLen * 0.62, fulcrumY + 52 * U); ctx.lineTo(fulcrumX + beamLen * 0.62, fulcrumY + 52 * U); ctx.stroke();
 
         // MA Readout
         const ma = levEffortDist / levLoadDist;
@@ -1077,42 +1415,46 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       // =======================================================================
       else if (activeMode === 'pulley') {
         const px = centerX;
-        const py = 120;
-        const loadY = py + 220;
+        const py = topSafe + 60 * U;
+        const loadY = Math.min(py + height * 0.34, height - bottomSafe - 70 * U);
 
         // Top Beam
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(px - 140, py - 40, 280, 16);
+        ctx.fillStyle = isLight2 ? '#64748b' : '#334155';
+        rr(px - 150 * U, py - 44 * U, 300 * U, 16 * U, 7 * U); ctx.fill();
 
-        // Draw Pulley Wheels
+        // Draw Pulley Wheels (offset depends on count, so 1 wheel sits on centre)
+        const wheelR = 20 * U;
         for (let i = 0; i < pulCount; i++) {
-          const offset = (i - (pulCount - 1) / 2) * 50;
+          const offset = (i - (pulCount - 1) / 2) * 50 * U;
           ctx.strokeStyle = '#94a3b8';
           ctx.lineWidth = 4;
           ctx.beginPath();
-          ctx.arc(px + offset, py, 20, 0, Math.PI * 2);
+          ctx.arc(px + offset, py, wheelR, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = '#1e293b';
+          ctx.fillStyle = isLight2 ? '#e2e8f0' : '#1e293b';
           ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.beginPath(); ctx.arc(px + offset, py, 4 * U, 0, Math.PI * 2); ctx.fill();
         }
 
-        // Ropes
+        // Ropes follow the outer wheels
+        const ropeOff = Math.max(30 * U, ((pulCount - 1) / 2) * 50 * U);
         ctx.strokeStyle = '#f59e0b';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(px - 80, py - 32);
-        ctx.lineTo(px - 80, loadY);
-        ctx.lineTo(px + 80, loadY);
-        ctx.lineTo(px + 80, py - 32);
+        ctx.moveTo(px - ropeOff, py - wheelR - 12 * U);
+        ctx.lineTo(px - ropeOff, loadY);
+        ctx.lineTo(px + ropeOff, loadY);
+        ctx.lineTo(px + ropeOff, py - wheelR - 12 * U);
         ctx.stroke();
 
         // Load Weight
         ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(px - 40, loadY, 80, 50);
+        rr(px - 42 * U, loadY, 84 * U, 52 * U, 8 * U); ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 14px sans-serif';
+        ctx.font = `bold ${14 * U}px sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillText(`${pulLoadMass} kg`, px, loadY + 30);
+        ctx.fillText(`${pulLoadMass} kg`, px, loadY + 33 * U);
 
         const effortN = (pulLoadMass * 9.81) / pulCount;
 
@@ -1131,56 +1473,52 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       // =======================================================================
       else if (activeMode === 'inclined_plane') {
         const rad = (incAngle * Math.PI) / 180;
-        const baseW = 380;
-        const rampH = baseW * Math.tan(rad);
-
-        const startX = centerX - 180;
-        const startY = centerY + 100;
+        const baseW = Math.min(380, width - 60) * Math.max(0.7, U);
+        const rampH = Math.min(baseW * Math.tan(rad), height * 0.42);
+        const startX = centerX - baseW / 2;
+        const startY = Math.min(height - bottomSafe, centerY + rampH + 46 * U);
 
         // Ramp Wedge
-        ctx.fillStyle = '#1e293b';
+        const tipX = startX, tipY = startY - rampH;
+        ctx.fillStyle = isLight2 ? '#e6eef6' : '#1e293b';
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(startX, startY);
+        ctx.moveTo(tipX, startY);
         ctx.lineTo(startX + baseW, startY);
-        ctx.lineTo(startX, startY - rampH);
+        ctx.lineTo(tipX, tipY);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
 
-        // Sliding Block
-        const blockDist = 180;
-        const bx = startX + blockDist * Math.cos(rad);
-        const by = startY - rampH + blockDist * Math.sin(rad);
+        // Sliding Block sits ON the slope line (its bottom edge touches the ramp)
+        const slopeLen = Math.hypot(baseW, rampH);
+        const slopeAng = Math.atan2(rampH, baseW);
+        const blockDist = Math.min(slopeLen * 0.52, 190 * U);
+        const bw = 52 * U, bh = 40 * U;
+        const bx = tipX + Math.cos(slopeAng) * blockDist;
+        const by = tipY + Math.sin(slopeAng) * blockDist;
 
         ctx.save();
         ctx.translate(bx, by);
-        ctx.rotate(-rad);
+        ctx.rotate(-slopeAng);
         ctx.fillStyle = '#f43f5e';
-        ctx.fillRect(-25, -40, 50, 40);
-
-        // Vector Arrows
-        if (showVectors) {
-          // Normal N
-          ctx.strokeStyle = '#38bdf8';
-          ctx.beginPath();
-          ctx.moveTo(0, -20);
-          ctx.lineTo(0, -70);
-          ctx.stroke();
-
-          // Friction f_k
-          ctx.strokeStyle = '#f59e0b';
-          ctx.beginPath();
-          ctx.moveTo(0, -20);
-          ctx.lineTo(-40, -20);
-          ctx.stroke();
-        }
+        rr(-bw / 2, -bh, bw, bh, 6 * U); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${11 * U}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`${incMass} kg`, 0, -bh / 2 + 4 * U);
         ctx.restore();
+
+        if (showVectors) {
+          const nLen = 52 * U;
+          arrow2(bx, by - bh * 0.4, bx - Math.sin(slopeAng) * nLen, by - bh * 0.4 - Math.cos(slopeAng) * nLen, '#38bdf8');
+          arrow2(bx, by - bh, bx - Math.cos(slopeAng) * 44 * U, by - bh + Math.sin(slopeAng) * 44 * U, '#f59e0b');
+        }
 
         const acc = Math.max(0, 9.81 * (Math.sin(rad) - incFriction * Math.cos(rad)));
 
-        updateTelemetryState(0, 0, incMass * 9.81 * (rampH / 100), new THREE.Vector3(bx, by, 0), Math.sqrt(2 * acc * 2), acc, {
+        updateTelemetryState(0, acc * incMass * 1.8, incMass * 9.81 * (rampH / 100) / Math.max(40, U * 100), new THREE.Vector3(bx, by, 0), Math.sqrt(Math.max(0, 2 * acc * blockDist / 100)), acc, {
           custom1Name: 'Down-ramp Accel a',
           custom1Val: `${acc.toFixed(2)} m/s²`,
           custom2Name: 'Normal Force N',
@@ -1194,10 +1532,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       // 4. BUOYANCY & ARCHIMEDES PRINCIPLE
       // =======================================================================
       else if (activeMode === 'buoyancy') {
-        const beakerW = 240;
-        const beakerH = 260;
+        const beakerW = Math.min(240, width - 60) * Math.max(0.8, U);
+        const beakerH = Math.min(260, height * 0.52);
         const bx = centerX - beakerW / 2;
-        const by = centerY - 80;
+        const by = Math.max(topSafe + 10, Math.min(centerY - beakerH / 2, height - bottomSafe - beakerH));
 
         // Beaker Glass
         ctx.strokeStyle = '#94a3b8';
@@ -1208,17 +1546,21 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         ctx.fillStyle = '#0284c750';
         ctx.fillRect(bx + 4, by + 40, beakerW - 8, beakerH - 44);
 
-        // Block Calculation
+        // Block Calculation: submerged part matches the density ratio of the fluid level
         const submergedRatio = Math.min(1.0, buoObjectDensity / buoFluidDensity);
-        const blockH = 80;
+        const blockH = 80 * U;
         const subH = blockH * submergedRatio;
-        const blockY = by + 40 + subH - blockH;
+        const waterTop = by + 40;
+        const bottomY = by + beakerH - 4;
+        const blockY = buoObjectDensity < buoFluidDensity
+          ? waterTop + subH - blockH
+          : bottomY - blockH;
 
         ctx.fillStyle = buoObjectDensity < buoFluidDensity ? '#f59e0b' : '#64748b';
-        ctx.fillRect(centerX - 40, blockY, 80, blockH);
+        rr(centerX - 40 * U, blockY, 80 * U, blockH, 7 * U); ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
-        ctx.strokeRect(centerX - 40, blockY, 80, blockH);
+        rr(centerX - 40 * U, blockY, 80 * U, blockH, 7 * U); ctx.stroke();
 
         const mass = buoObjectDensity * buoObjectVolume;
         const buoyantForce = buoFluidDensity * buoObjectVolume * 9.81 * submergedRatio;
@@ -1246,16 +1588,16 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(80, centerY);
-        ctx.lineTo(width - 80, centerY);
+        ctx.moveTo(40 * U, centerY);
+        ctx.lineTo(width - 40 * U, centerY);
         ctx.stroke();
 
         // Medium Shading
         ctx.fillStyle = '#0284c725';
-        ctx.fillRect(80, centerY, width - 160, height / 2 - 80);
+        ctx.fillRect(40 * U, centerY, width - 80 * U, Math.max(60, height / 2 - bottomSafe));
 
         // Incident Ray
-        const len = 220;
+        const len = Math.min(220 * U, height * 0.3, width * 0.36);
         const ix = centerX - len * Math.sin(rad1);
         const iy = centerY - len * Math.cos(rad1);
 
@@ -1298,10 +1640,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         const resonantFreq = 1 / (2 * Math.PI * Math.sqrt((rlcInductance / 1000) * (rlcCapacitance * 1e-6)));
 
         // Resonance Curve Plot
-        const plotX = width * 0.2;
-        const plotY = centerY - 80;
-        const plotW = width * 0.6;
-        const plotH = 200;
+        const plotW = Math.min(width * 0.78, 560);
+        const plotH = Math.min(200, height * 0.34);
+        const plotX = centerX - plotW / 2;
+        const plotY = Math.max(topSafe + 8, centerY - plotH / 2 - 20);
 
         ctx.strokeStyle = '#334155';
         ctx.lineWidth = 2;
@@ -1318,7 +1660,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
           const i = rlcVoltage / z;
 
           const px = plotX + ((f - 5) / 145) * plotW;
-          const py = plotY + plotH - (i / (rlcVoltage / rlcResistance)) * plotH;
+          const py = plotY + plotH - Math.min(1, i / Math.max(0.001, rlcVoltage / Math.max(0.1, rlcResistance))) * plotH;
           if (f === 5) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
@@ -1347,9 +1689,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       // 7. QUANTUM POTENTIAL WELL
       // =======================================================================
       else if (activeMode === 'quantum_well') {
-        const wellW = 320;
+        const wellW = Math.min(320, width - 100) * Math.max(0.72, U);
         const wx = centerX - wellW / 2;
-        const wy = centerY - 100;
+        const wy = Math.max(topSafe + 20, centerY - 110 * U);
 
         // Potential Infinite Walls
         ctx.fillStyle = '#1e293b';
@@ -1364,7 +1706,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         for (let x = 0; x <= wellW; x += 2) {
           const normX = x / wellW;
           const psi = Math.sin(qntLevel * Math.PI * normX) * Math.cos(t * 4);
-          const py = wy + 110 - psi * 60;
+          const py = wy + 110 * U - psi * 60 * U;
           if (x === 0) ctx.moveTo(wx + x, py);
           else ctx.lineTo(wx + x, py);
         }
@@ -1380,7 +1722,1296 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
         });
       }
 
-      // General fallback rendering for other 2D modes...
+      // =======================================================================
+      // 8. PROJECTILE MOTION (2D PROFILE ARC)
+      // =======================================================================
+      else if (activeMode === 'ballistics') {
+        const t = simState.current.time || 0;
+        const rad = (balAngle * Math.PI) / 180;
+        const vx = balVelocity * Math.cos(rad);
+        const vy = balVelocity * Math.sin(rad);
+        const g = balGravity;
+        const gSafe = Math.max(0.5, g);
+        const tFlight = (vy + Math.sqrt(vy * vy + 2 * gSafe * balHeight)) / gSafe;
+        const apex = balHeight + (vy * vy) / (2 * gSafe);
+        // Keep the arc clear of the toolbar and of the telemetry drawer.
+        const bottomPad = isTelemetryOpen ? 320 : 150;
+        const groundY = Math.max(220, height - bottomPad);
+        const originX = Math.max(70, Math.min(110, width * 0.09));
+        const scale = Math.min((width - originX - 90) / Math.max(1, vx * tFlight), (groundY - 170) / Math.max(1, apex));
+        const px = (x: number) => originX + x * scale;
+        const py = (y: number) => groundY - y * scale;
+
+        // Ground and height marker
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(60, groundY);
+        ctx.lineTo(width - 60, groundY);
+        ctx.stroke();
+
+        // Cannon
+        ctx.save();
+        ctx.translate(originX, py(balHeight));
+        ctx.rotate(-rad);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(0, -7, 48, 14);
+        ctx.restore();
+        ctx.fillStyle = '#475569';
+        ctx.beginPath();
+        ctx.arc(originX, py(balHeight), 11, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Ideal path
+        ctx.strokeStyle = 'rgba(56,189,248,0.35)';
+        ctx.setLineDash([6, 6]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let s = 0; s <= tFlight; s += tFlight / 90) {
+          const x = vx * s;
+          const y = balHeight + vy * s - 0.5 * g * s * s;
+          if (s === 0) ctx.moveTo(px(x), py(Math.max(0, y)));
+          else ctx.lineTo(px(x), py(Math.max(0, y)));
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Travelled path
+        const elapsed = Math.min(t, tFlight);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let s = 0; s <= elapsed; s += Math.max(tFlight / 120, 0.01)) {
+          const x = vx * s;
+          const y = balHeight + vy * s - 0.5 * g * s * s;
+          if (s === 0) ctx.moveTo(px(x), py(Math.max(0, y)));
+          else ctx.lineTo(px(x), py(Math.max(0, y)));
+        }
+        ctx.stroke();
+
+        // Projectile
+        const bx = vx * elapsed;
+        const by = Math.max(0, balHeight + vy * elapsed - 0.5 * g * elapsed * elapsed);
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(px(bx), py(by), 9, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Range marker
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 12px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${(vx * tFlight).toFixed(1)} m range`, px(vx * tFlight), groundY + 24);
+
+        updateTelemetryState(elapsed, 0.5 * balMass * (vx * vx + Math.pow(vy - g * elapsed, 2)), balMass * g * by, new THREE.Vector3(bx, by, 0), Math.hypot(vx, vy - g * elapsed), g, {
+          custom1Name: 'Time of Flight',
+          custom1Val: `${tFlight.toFixed(2)} s`,
+          custom2Name: 'Max Height',
+          custom2Val: `${apex.toFixed(2)} m`,
+          custom3Name: 'Horizontal Range',
+          custom3Val: `${(vx * tFlight).toFixed(2)} m`
+        });
+      }
+
+      // =======================================================================
+      // 9. SHADOW UMBRA & PENUMBRA
+      // =======================================================================
+      else if (activeMode === 'shadow_eclipse') {
+        const lightY = centerY;
+        const screenX = width - Math.max(90, 150 * U);
+        const srcCx = Math.max(60, centerX - 220 * U);
+        const obX = Math.min(screenX - 190 * U, Math.max(srcCx + 90 * U, centerX - 40 * U + shaObstacleDist * 0.55 * U));
+
+        // Screen
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(screenX, lightY - 120, 16, 340);
+
+        // Light source
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(srcCx - shaSourceSize / 2, lightY - 12, shaSourceSize, 24);
+
+        // Obstacle
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(obX - shaObstacleSize / 2, lightY - shaObstacleSize / 2, shaObstacleSize, shaObstacleSize);
+
+        // Rays from the outer edges of the source
+        ctx.strokeStyle = 'rgba(250,204,21,0.5)';
+        ctx.lineWidth = 1.5;
+        [-1, 1].forEach((side: number) => {
+          ctx.beginPath();
+          ctx.moveTo(srcCx + (side * shaSourceSize) / 2, lightY - 10);
+          ctx.lineTo(obX + (side * shaObstacleSize) / 2, lightY - shaObstacleSize / 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(srcCx + (side * shaSourceSize) / 2, lightY + 10);
+          ctx.lineTo(obX + (side * shaObstacleSize) / 2, lightY + shaObstacleSize / 2);
+          ctx.stroke();
+        });
+
+        // Umbra and penumbra sizes from straight-line geometry (source edge to obstacle edge, projected to the screen)
+        const srcHalf = shaSourceSize / 2;
+        const obHalf = shaObstacleSize / 2;
+        const d1 = Math.max(10, obX - srcCx);
+        const d2 = Math.max(10, screenX - obX);
+        const penTop = lightY - obHalf + ((-obHalf - srcHalf) / d1) * d2;
+        const penBot = lightY + obHalf + ((obHalf - srcHalf) / d1) * d2;
+        const umbTop = lightY - obHalf + ((srcHalf - obHalf) / d1) * d2;
+        const umbBot = lightY + obHalf + ((obHalf + srcHalf) / d1) * d2;
+        const umbraH = Math.max(0, umbBot - umbTop);
+        const penumbraH = Math.max(umbraH, penBot - penTop);
+        ctx.fillStyle = 'rgba(15,23,42,0.55)';
+        ctx.fillRect(screenX - 70, penTop, 70, penumbraH);
+        ctx.fillStyle = 'rgba(2,6,23,0.95)';
+        ctx.fillRect(screenX - 70, umbTop, 70, umbBot - umbTop);
+
+        updateTelemetryState(0, 0, 0, new THREE.Vector3(shaObstacleDist, shaSourceSize, shaObstacleSize), 0, 0, {
+          custom1Name: 'Umbra Width',
+          custom1Val: `${umbraH.toFixed(0)} px`,
+          custom2Name: 'Penumbra Width',
+          custom2Val: `${penumbraH.toFixed(0)} px`,
+          custom3Name: 'Obstacle Distance',
+          custom3Val: `${shaObstacleDist} px`
+        });
+      }
+
+      // =======================================================================
+      // 10. BAR MAGNET FIELD LINES
+      // =======================================================================
+      else if (activeMode === 'magnet_iron') {
+        const halfDist = Math.min(magPoleDist / 2, (width - 160) / 2 * U + 40);
+        const nX = centerX - halfDist;
+        const sX = centerX + halfDist;
+
+        // Field lines
+        ctx.strokeStyle = 'rgba(148,163,184,0.55)';
+        ctx.lineWidth = 1.5;
+        for (let i = 1; i <= 5; i++) {
+          const bulge = i * (14 + magStrength * 2.5);
+          ctx.beginPath();
+          ctx.moveTo(nX, centerY - 40);
+          ctx.bezierCurveTo(nX, centerY - 40 - bulge, sX, centerY - 40 - bulge, sX, centerY - 40);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(nX, centerY + 40);
+          ctx.bezierCurveTo(nX, centerY + 40 + bulge, sX, centerY + 40 + bulge, sX, centerY + 40);
+          ctx.stroke();
+        }
+
+        // Poles
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(nX - 34, centerY - 40, 34, 80);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(sX, centerY - 40, 34, 80);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('N', nX - 17, centerY + 7);
+        ctx.fillText('S', sX + 17, centerY + 7);
+
+        // Iron filings
+        for (let i = 0; i < 160; i++) {
+          const a = (i / 160) * Math.PI * 2;
+          const r = (55 + ((i * 37) % 110)) * U;
+          const fx = Math.max(20, Math.min(width - 20, centerX + Math.cos(a) * r));
+          const fy = Math.max(80, Math.min(height - 90, centerY + Math.sin(a) * r * 0.72));
+          const towards = fx < centerX ? nX : sX;
+          const ang = Math.atan2(centerY - fy, towards - fx);
+          ctx.save();
+          ctx.translate(fx, fy);
+          ctx.rotate(ang);
+          ctx.fillStyle = 'rgba(203,213,225,0.35)';
+          ctx.fillRect(-3.5, -1, 7, 2);
+          ctx.restore();
+        }
+
+        updateTelemetryState(0, 0, 0, new THREE.Vector3(magPoleDist, magStrength, 0), 0, 0, {
+          custom1Name: 'Field Strength B',
+          custom1Val: `${magStrength.toFixed(1)} T`,
+          custom2Name: 'Pole Separation',
+          custom2Val: `${magPoleDist} px`,
+          custom3Name: 'Field Direction',
+          custom3Val: 'N to S outside'
+        });
+      }
+
+      // =======================================================================
+      // 11. PENDULUM (SIMPLE / DAMPED / DOUBLE)
+      // =======================================================================
+      else if (activeMode === 'pendulum') {
+        const t = simState.current.time || 0;
+        const pxScale = Math.min(22, (height * 0.52) / Math.max(0.5, penLength1 + penLength2)) * U;
+        const L1 = penLength1 * pxScale;
+        const L2 = penLength2 * pxScale;
+        const oy = Math.max(70, Math.min(topSafe + 30, height * 0.22));
+        const w1 = Math.sqrt(9.81 / Math.max(0.2, penLength1));
+        const w2 = Math.sqrt(9.81 / Math.max(0.2, penLength2));
+        const decay = Math.exp(-penDamping * t);
+        const a1 = ((penAngle1 * Math.PI) / 180) * Math.cos(w1 * t) * decay;
+        const x1 = centerX + Math.sin(a1) * L1;
+        const y1 = oy + Math.cos(a1) * L1;
+        const a2 = penType === 'double'
+          ? a1 + ((penAngle2 * Math.PI) / 180) * Math.cos(w2 * t * 1.15) * decay
+          : a1 * 0.15;
+        const x2 = x1 + Math.sin(a2) * (penType === 'double' ? L2 : 0);
+        const y2 = y1 + Math.cos(a2) * (penType === 'double' ? L2 : 0);
+
+        // Ceiling
+        ctx.fillStyle = '#334155';
+        rr(centerX - 130 * U, oy - 14 * U, 260 * U, 14 * U, 6 * U); ctx.fill();
+
+        // Rods
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(centerX, oy);
+        ctx.lineTo(x1, y1);
+        if (penType === 'double') ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        // Bobs
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(x1, y1, 13 + penMass1 * 2, 0, Math.PI * 2);
+        ctx.fill();
+        if (penType === 'double') {
+          ctx.fillStyle = '#a855f7';
+          ctx.beginPath();
+          ctx.arc(x2, y2, 11 + penMass2 * 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Pivot
+        ctx.fillStyle = '#64748b';
+        ctx.beginPath();
+        ctx.arc(centerX, oy, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        updateTelemetryState(t, 0.5 * penMass1 * Math.pow(w1 * Math.sin(a1) * penLength1, 2), penMass1 * 9.81 * (penLength1 - Math.cos(a1) * penLength1), new THREE.Vector3(x1, y1, 0), Math.abs(w1 * Math.sin(a1) * penLength1), 9.81, {
+          custom1Name: 'Period T',
+          custom1Val: `${(2 * Math.PI * Math.sqrt(penLength1 / 9.81)).toFixed(2)} s`,
+          custom2Name: 'Length L',
+          custom2Val: `${penLength1.toFixed(2)} m`,
+          custom3Name: 'Angle θ',
+          custom3Val: `${((a1 * 180) / Math.PI).toFixed(1)}°`
+        });
+      }
+
+      // =======================================================================
+      // 12. DRIVEN HARMONIC OSCILLATOR
+      // =======================================================================
+      else if (activeMode === 'oscillator') {
+        const t = simState.current.time || 0;
+        const w0 = Math.sqrt(oscSpringK / Math.max(0.1, oscMass));
+        const zeta = oscDampingC / (2 * Math.sqrt(Math.max(0.1, oscMass * oscSpringK)));
+        const wd = w0 * Math.sqrt(Math.max(0.05, 1 - zeta * zeta));
+        const decay = Math.exp(-zeta * w0 * t);
+        const drive = oscDrivingF * Math.cos(oscDrivingFreq * t) * Math.min(1, t * 0.15);
+        const xMeters = oscInitialX * Math.cos(wd * t) * decay + drive / Math.max(0.5, oscSpringK);
+        const ampPx = Math.min(120, Math.max(30, width * 0.16));
+        const x0 = xMeters * ampPx / Math.max(0.2, Math.abs(oscInitialX));
+        const wallX = Math.max(50, centerX - 260 * U);
+        const anchorY = centerY;
+
+        // Wall
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(wallX - 14, anchorY - 90, 14, 180);
+
+        // Spring (zigzag)
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        const mountX = wallX;
+        const massX = centerX + x0;
+        const coils = 14;
+        const step = (massX - mountX) / coils;
+        ctx.moveTo(mountX, anchorY);
+        for (let i = 0; i < coils; i++) {
+          ctx.lineTo(mountX + step * (i + 0.5), anchorY + (i % 2 === 0 ? -16 : 16));
+        }
+        ctx.lineTo(massX, anchorY);
+        ctx.stroke();
+
+        // Mass
+        ctx.fillStyle = '#38bdf8';
+        rr(massX - 34 * U, anchorY - 30 * U, 68 * U, 60 * U, 9 * U); ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${13 * U}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`${oscMass.toFixed(1)} kg`, massX, anchorY + 5 * U);
+        // Ground hatch under the wall
+        ctx.strokeStyle = darkLine; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(wallX - 14, anchorY + 90); ctx.lineTo(wallX + 30, anchorY + 90); ctx.stroke();
+
+        // Equilibrium line
+        ctx.strokeStyle = 'rgba(148,163,184,0.3)';
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath();
+        ctx.moveTo(centerX, anchorY - 70);
+        ctx.lineTo(centerX, anchorY + 70);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        updateTelemetryState(t, 0.5 * oscMass * Math.pow(-xMeters * wd * Math.sin(wd * t) * decay, 2), 0.5 * oscSpringK * xMeters * xMeters, new THREE.Vector3(xMeters, 0, 0), Math.abs(-xMeters * wd * Math.sin(wd * t) * decay), 0, {
+          custom1Name: 'Natural Frequency ω₀',
+          custom1Val: `${w0.toFixed(2)} rad/s`,
+          custom2Name: 'Damping Ratio ζ',
+          custom2Val: `${zeta.toFixed(3)}`,
+          custom3Name: 'Displacement x',
+          custom3Val: `${xMeters.toFixed(2)} m`
+        });
+      }
+
+      // =======================================================================
+      // 13. 1D COLLISIONS
+      // =======================================================================
+      else if (activeMode === 'collision') {
+        const t = simState.current.time || 0;
+        const m1 = colMass1;
+        const m2 = colMass2;
+        const v1 = colVel1;
+        const v2 = colVel2;
+        const e = colRestitution;
+        const startGap = 8;
+        const relative = v1 - v2;
+        const tHit = relative > 0 ? startGap / relative : Infinity;
+
+        let p1: number;
+        let p2: number;
+        let u1 = v1;
+        let u2 = v2;
+
+        if (t <= tHit || !isFinite(tHit)) {
+          p1 = -startGap / 2 + v1 * t;
+          p2 = startGap / 2 + v2 * t;
+        } else {
+          const tAfter = t - tHit;
+          const nv1 = (m1 * v1 + m2 * v2 + m2 * e * (v2 - v1)) / (m1 + m2);
+          const nv2 = (m1 * v1 + m2 * v2 + m1 * e * (v1 - v2)) / (m1 + m2);
+          u1 = nv1;
+          u2 = nv2;
+          p1 = -startGap / 2 + v1 * tHit + nv1 * tAfter;
+          p2 = startGap / 2 + v2 * tHit + nv2 * tAfter;
+        }
+
+        const scale = Math.min(26, (width - 220) / 40) * U;
+        const trackY = centerY + 20 * U;
+        // Block widths are fixed pixels, so centres must start one width apart.
+        const w1px = 46 + m1 * 5;
+        const w2px = 46 + m2 * 5;
+        const wrapLen = (width - 160) / Math.max(4, scale);
+        const pw1 = ((p1 + wrapLen / 2) % wrapLen + wrapLen) % wrapLen - wrapLen / 2 + (w1px + w2px) / 2 / scale;
+        const pw2 = ((p2 + wrapLen / 2) % wrapLen + wrapLen) % wrapLen - wrapLen / 2 - (w1px + w2px) / 2 / scale;
+        const x1 = centerX + pw1 * scale;
+        const x2 = centerX + pw2 * scale;
+
+        // Track
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(80, trackY + 45);
+        ctx.lineTo(width - 80, trackY + 45);
+        ctx.stroke();
+
+        // Blocks (x1/x2 are inner edges, so the sides touch exactly at contact)
+        const w1 = w1px, w2 = w2px;
+        ctx.fillStyle = '#38bdf8';
+        rr(x1 - w1, trackY - 50 * U, w1, 90 * U, 8 * U); ctx.fill();
+        ctx.fillStyle = '#a855f7';
+        rr(x2, trackY - 50 * U, w2, 90 * U, 8 * U); ctx.fill();
+
+        // Velocities
+        const drawArrow = (x: number, y: number, dir: number, mag: number, color: string) => {
+          const len = Math.min(90, Math.abs(mag) * 7 + 8);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + dir * len, y);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x + dir * len, y);
+          ctx.lineTo(x + dir * (len - 8), y - 6);
+          ctx.lineTo(x + dir * (len - 8), y + 6);
+          ctx.closePath();
+          ctx.fillStyle = color;
+          ctx.fill();
+        };
+        drawArrow(x1 - w1 / 2, trackY - 70, Math.sign(u1) || 1, u1, '#38bdf8');
+        drawArrow(x2 + w2 / 2, trackY - 70, Math.sign(u2) || 1, u2, '#a855f7');
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 12px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${m1.toFixed(1)} kg  ${u1.toFixed(1)} m/s`, x1, trackY + 30);
+        ctx.fillText(`${m2.toFixed(1)} kg  ${u2.toFixed(1)} m/s`, x2 + w2 / 2, trackY + 30);
+
+        updateTelemetryState(t, 0.5 * m1 * u1 * u1 + 0.5 * m2 * u2 * u2, 0, new THREE.Vector3(p1, p2, 0), Math.abs(u1), 0, {
+          custom1Name: 'Total Momentum p',
+          custom1Val: `${(m1 * u1 + m2 * u2).toFixed(2)} kg·m/s`,
+          custom2Name: 'Kinetic Energy',
+          custom2Val: `${(0.5 * m1 * u1 * u1 + 0.5 * m2 * u2 * u2).toFixed(2)} J`,
+          custom3Name: 'Restitution e',
+          custom3Val: `${e.toFixed(2)}`
+        });
+      }
+
+      // =======================================================================
+      // 14. TRANSVERSE WAVE ON A STRING
+      // =======================================================================
+      else if (activeMode === 'wave_string') {
+        const t = simState.current.time || 0;
+        const leftX = Math.max(40, 110 * U);
+        const rightX = width - Math.max(40, 110 * U);
+        const yMid = centerY;
+        const lenPx = Math.max(80, rightX - leftX);
+        const k = (Math.PI * 2) / lenPx;
+        const omega = 2 * Math.PI * strFreq;
+        const amp = Math.min(strAmplitude * 1.6, height * 0.22);
+
+        // String
+        ctx.strokeStyle = '#68d5f0';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let x = leftX; x <= rightX; x += 2) {
+          const phase = strBoundary === 'fixed'
+            ? Math.sin(k * (x - leftX)) * Math.cos(omega * t)
+            : Math.sin(k * (x - leftX) - omega * t);
+          const y = yMid + phase * amp;
+          if (x === leftX) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Boundaries (fixed ends stay at nodes)
+        ctx.fillStyle = isLight2 ? '#64748b' : '#334155';
+        rr(leftX - 14 * U, yMid - 80 * U, 14 * U, 160 * U, 5 * U); ctx.fill();
+        rr(rightX, yMid - 80 * U, 14 * U, 160 * U, 5 * U); ctx.fill();
+
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(strAmplitude, strFreq, strTension), 0, 0, {
+          custom1Name: 'Wave Speed v',
+          custom2Name: 'Frequency f',
+          custom2Val: `${strFreq.toFixed(1)} Hz`,
+          custom1Val: `${(Math.sqrt(strTension) * 12).toFixed(1)} m/s`,
+          custom3Name: 'Boundary',
+          custom3Val: strBoundary === 'fixed' ? 'Fixed (nodes)' : 'Free (antinode)'
+        });
+      }
+
+      // =======================================================================
+      // 15. YOUNG'S DOUBLE SLIT
+      // =======================================================================
+      else if (activeMode === 'wave_optics') {
+        const stripW = Math.min(110, width * 0.3);
+        const stripH = Math.min(380, height * 0.66);
+        const stripX = Math.min(width - stripW - 24, Math.max(width * 0.52, width - 190 * U));
+        const stripTop = centerY - stripH / 2;
+        const lambda = optWavelength * 1e-9;
+        const d = optSlitSeparation * 1e-3;
+        const L = optScreenDistance;
+
+        // Screen
+        ctx.fillStyle = '#0b1220';
+        ctx.fillRect(stripX, stripTop, stripW, stripH);
+
+        // Fringes
+        for (let y = 0; y < stripH; y += 2) {
+          const yMeters = ((y - stripH / 2) / stripH) * 0.3;
+          const phase = (Math.PI * d * yMeters) / (lambda * L);
+          const intensity = Math.pow(Math.cos(phase), 2);
+          ctx.fillStyle = `rgba(56,189,248,${(intensity * 0.9).toFixed(3)})`;
+          ctx.fillRect(stripX, stripTop + y, stripW, 2);
+        }
+
+        // Slits
+        const slitX = Math.max(36, Math.min(150 * U, stripX - 130 * U));
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(slitX, stripTop, 16, stripH);
+        ctx.fillStyle = '#030712';
+        ctx.fillRect(slitX, centerY - 40, 16, 34);
+        ctx.fillRect(slitX, centerY + 6, 16, 34);
+
+        // Beam
+        ctx.strokeStyle = 'rgba(56,189,248,0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(slitX + 16, centerY - 23);
+        ctx.lineTo(stripX, stripTop + 40);
+        ctx.moveTo(slitX + 16, centerY - 23);
+        ctx.lineTo(stripX, stripTop + stripH - 40);
+        ctx.moveTo(slitX + 16, centerY + 23);
+        ctx.lineTo(stripX, stripTop + 40);
+        ctx.moveTo(slitX + 16, centerY + 23);
+        ctx.lineTo(stripX, stripTop + stripH - 40);
+        ctx.stroke();
+
+        const fringeSpacing = (lambda * L) / d;
+        updateTelemetryState(0, 0, 0, new THREE.Vector3(optWavelength, optSlitSeparation, optScreenDistance), 0, 0, {
+          custom1Name: 'Fringe Spacing Δy',
+          custom1Val: `${(fringeSpacing * 1000).toFixed(2)} mm`,
+          custom2Name: 'Wavelength λ',
+          custom2Val: `${optWavelength.toFixed(1)} nm`,
+          custom3Name: 'Slit Separation d',
+          custom3Val: `${optSlitSeparation.toFixed(2)} mm`
+        });
+      }
+
+      // =======================================================================
+      // 16. VENTURI / BERNOULLI FLOW
+      // =======================================================================
+      else if (activeMode === 'fluid_dynamics') {
+        const t = simState.current.time || 0;
+        const pipeLeft = Math.max(30, 120 * U);
+        const pipeRight = width - Math.max(30, 120 * U);
+        const pipeY = centerY;
+        const inH = Math.min(120, height * 0.3);
+        const outH = Math.max(24, inH * (fluRadiusOut / Math.max(0.01, fluRadiusIn)));
+        const midX = centerX;
+
+        // Pipe walls
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(pipeLeft, pipeY - inH / 2);
+        ctx.lineTo(midX - 90, pipeY - inH / 2);
+        ctx.lineTo(midX + 90, pipeY - outH / 2);
+        ctx.lineTo(pipeRight, pipeY - outH / 2);
+        ctx.moveTo(pipeLeft, pipeY + inH / 2);
+        ctx.lineTo(midX - 90, pipeY + inH / 2);
+        ctx.lineTo(midX + 90, pipeY + outH / 2);
+        ctx.lineTo(pipeRight, pipeY + outH / 2);
+        ctx.stroke();
+
+        // Flow dashes: faster in the narrow part
+        ctx.lineWidth = 3;
+        for (let lane = -1; lane <= 1; lane++) {
+          for (let i = 0; i < 16; i++) {
+            const progress = ((i / 16) + t * 0.25 * (1 + Math.abs(lane)) ) % 1;
+            const x = pipeLeft + progress * (pipeRight - pipeLeft);
+            const squeeze = Math.max(outH / inH, 0.35);
+            const mix = Math.max(0, Math.min(1, (x - (midX - 90)) / 180));
+            const laneScale = 1 + (squeeze - 1) * mix;
+            const y = pipeY + lane * (inH / 3) * laneScale;
+            ctx.strokeStyle = '#38bdf8';
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + 14 + (x > midX ? 10 : 0), y);
+            ctx.stroke();
+          }
+        }
+
+        // Pressure columns
+        const v2 = fluInletVel * (fluRadiusIn * fluRadiusIn) / (fluRadiusOut * fluRadiusOut);
+        const pIn = 0.5 * fluDensity * fluInletVel * fluInletVel;
+        const pOut = 0.5 * fluDensity * v2 * v2;
+        const colH1 = Math.min(140, pIn / 60);
+        const colH2 = Math.min(140, pOut / 60);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pipeLeft + 40, pipeY - inH / 2);
+        ctx.lineTo(pipeLeft + 40, pipeY - inH / 2 - colH1);
+        ctx.moveTo(pipeLeft + 60, pipeY - inH / 2);
+        ctx.lineTo(pipeLeft + 60, pipeY - inH / 2 - colH2);
+        ctx.stroke();
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(pipeLeft + 38, pipeY - inH / 2 - colH1, 6, colH1);
+        ctx.fillStyle = '#a855f7';
+        ctx.fillRect(pipeLeft + 58, pipeY - inH / 2 - colH2, 6, colH2);
+
+        updateTelemetryState(t, 0.5 * fluDensity * v2 * v2, 0, new THREE.Vector3(fluRadiusIn, fluRadiusOut, fluInletVel), v2, 0, {
+          custom1Name: 'Outlet Speed v₂',
+          custom1Val: `${v2.toFixed(2)} m/s`,
+          custom2Name: 'Pressure Drop Δp',
+          custom2Val: `${((pOut - pIn) / 1000).toFixed(2)} kPa`,
+          custom3Name: 'Continuity A₁v₁ = A₂v₂',
+          custom3Val: 'Holds'
+        });
+      }
+
+      // =======================================================================
+      // 17. IDEAL GAS
+      // =======================================================================
+      else if (activeMode === 'thermodynamics') {
+        const t = simState.current.time || 0;
+        const boxW = Math.min(width - 40, 420 * (thermoVolume / 100) * U);
+        const boxH = Math.min(300, height * 0.52);
+        const boxX = centerX - boxW / 2;
+        const boxY = centerY - boxH / 2;
+
+        // Container
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        // Particles: deterministic seeded motion so they stay inside
+        const speed = Math.sqrt(thermoTemp) * 0.9;
+        for (let i = 0; i < Math.min(thermoCount, 140); i++) {
+          const seedX = (i * 73) % boxW;
+          const seedY = (i * 41) % boxH;
+          const vx = ((i % 5) - 2) * speed * 0.35;
+          const vy = ((i % 7) - 3) * speed * 0.28;
+          const rawX = seedX + vx * t;
+          const rawY = seedY + vy * t;
+          const wrappedX = ((rawX % boxW) + boxW) % boxW;
+          const wrappedY = ((rawY % boxH) + boxH) % boxH;
+          ctx.fillStyle = thermoTemp > 450 ? '#ef4444' : thermoTemp > 280 ? '#38bdf8' : '#818cf8';
+          ctx.beginPath();
+          ctx.arc(boxX + wrappedX, boxY + wrappedY, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        updateTelemetryState(t, 1.5 * 1.380649e-23 * thermoTemp * thermoCount, 0, new THREE.Vector3(thermoTemp, thermoCount, thermoVolume), Math.sqrt((3 * 1.380649e-23 * thermoTemp) / 4.65e-26), 0, {
+          custom1Name: 'Temperature T',
+          custom1Val: `${thermoTemp} K`,
+          custom2Name: 'RMS Speed v_rms',
+          custom2Val: `${Math.sqrt((3 * 1.380649e-23 * thermoTemp) / 4.65e-26).toFixed(0)} m/s`,
+          custom3Name: 'Volume',
+          custom3Val: `${thermoVolume} %`
+        });
+      }
+
+      // =======================================================================
+      // 18. ELECTROSTATIC FIELD GRID
+      // =======================================================================
+      else if (activeMode === 'electrostatics') {
+        const stepPx = 52;
+        for (let gx = 110; gx <= width - 110; gx += stepPx) {
+          for (let gy = 120; gy <= height - 120; gy += stepPx) {
+            let ex = 0;
+            let ey = 0;
+            charges.forEach((c: PointCharge) => {
+              const dx = gx - Math.max(50, Math.min(width - 50, centerX + c.x * U));
+              const dy = gy - Math.max(80, Math.min(height - 90, centerY + c.y * U));
+              const r2 = Math.max(400, dx * dx + dy * dy);
+              const r = Math.sqrt(r2);
+              const mag = (c.q * 9000) / r2;
+              ex += (dx / r) * mag;
+              ey += (dy / r) * mag;
+            });
+            const mag = Math.hypot(ex, ey);
+            if (mag < 0.001) continue;
+            const len = Math.min(22, 4 + Math.log10(1 + mag * 400) * 14);
+            ctx.strokeStyle = `rgba(56,189,248,${Math.min(0.75, 0.15 + mag * 3)})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(gx, gy);
+            ctx.lineTo(gx + (ex / mag) * len, gy + (ey / mag) * len);
+            ctx.stroke();
+          }
+        }
+
+        // Charges
+          charges.forEach((c: PointCharge) => {
+          const cx = Math.max(50, Math.min(width - 50, centerX + c.x * U));
+          const cy = Math.max(80, Math.min(height - 90, centerY + c.y * U));
+          ctx.beginPath();
+          ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+          ctx.fillStyle = c.q > 0 ? '#ef4444' : '#38bdf8';
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 16px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(c.q > 0 ? '+' : '−', cx, cy + 6);
+        });
+
+        let pot = 0;
+        charges.forEach((c: PointCharge) => { pot += c.q; });
+        updateTelemetryState(0, 0, pot * 9, new THREE.Vector3(0, 0, 0), 0, 0, {
+          custom1Name: 'Charge Count',
+          custom1Val: `${charges.length}`,
+          custom2Name: 'Net Charge',
+          custom2Val: `${pot > 0 ? '+' : ''}${pot} e`,
+          custom3Name: 'Field Grid',
+          custom3Val: 'Vector plot'
+        });
+      }
+
+      // =======================================================================
+      // 19. DOPPLER EFFECT
+      // =======================================================================
+      else if (activeMode === 'doppler_effect') {
+        const t = simState.current.time || 0;
+        const travel = Math.max(80, width - 200 * U);
+        const sourceSpeedPx = Math.min(dopSourceSpeed, 320) * 0.4;
+        const sourceX = 90 * U + ((sourceSpeedPx * t) % travel);
+        const sourceY = centerY;
+        const waveSpeedPx = 260;
+        const emitPeriod = 0.55;
+
+        for (let i = 0; i < 9; i++) {
+          const emitTime = t - i * emitPeriod;
+          if (emitTime <= 0) continue;
+          const emitX = 90 * U + ((sourceSpeedPx * emitTime) % travel);
+          const radius = waveSpeedPx * (t - emitTime) * 0.55;
+          if (radius > 900) continue;
+          ctx.strokeStyle = `rgba(56,189,248,${Math.max(0.05, 0.6 - i * 0.06)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(emitX, sourceY, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Source
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(sourceX, sourceY, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Observer
+        ctx.fillStyle = '#a855f7';
+        ctx.beginPath();
+          ctx.arc(width - Math.max(40, 120 * U), sourceY, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        const c = 340;
+        const observed = dopFrequency * (c / Math.max(20, c - Math.min(dopSourceSpeed, 320)));
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(sourceX, sourceY, 0), dopSourceSpeed, 0, {
+          custom1Name: 'Observed Frequency',
+          custom1Val: `${observed.toFixed(1)} Hz`,
+          custom2Name: 'Source Speed v_s',
+          custom2Val: `${dopSourceSpeed} m/s`,
+          custom3Name: 'Mach Number',
+          custom3Val: `${(dopSourceSpeed / c).toFixed(2)}`
+        });
+      }
+
+      // =======================================================================
+      // 20. RC TRANSIENT
+      // =======================================================================
+      else if (activeMode === 'capacitor_rc') {
+        const t = simState.current.time || 0;
+        const rOhm = rcResistance * 1000;
+        const cFarad = rcCapacitance * 1e-6;
+        const tau = rOhm * cFarad;
+        const vcap = rcState === 'charging'
+          ? rcVoltage * (1 - Math.exp(-t / Math.max(0.001, tau)))
+          : rcVoltage * Math.exp(-t / Math.max(0.001, tau));
+
+        // Circuit drawing
+        const leftX = Math.max(50, 150 * U);
+        const rightX = width - Math.max(40, 190 * U);
+        const topY = centerY - 110 * U;
+        const botY = centerY + 110 * U;
+
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(leftX, topY, rightX - leftX, botY - topY);
+
+        // Battery
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(leftX - 12, centerY - 24);
+        ctx.lineTo(leftX + 12, centerY - 24);
+        ctx.moveTo(leftX - 6, centerY + 24);
+        ctx.lineTo(leftX + 6, centerY + 24);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(leftX, topY);
+        ctx.lineTo(leftX, centerY - 24);
+        ctx.moveTo(leftX, centerY + 24);
+        ctx.lineTo(leftX, botY);
+        ctx.stroke();
+
+        // Capacitor plates
+        const capX = rightX - 60;
+        ctx.beginPath();
+        ctx.moveTo(capX, centerY - 30);
+        ctx.lineTo(capX, centerY + 30);
+        ctx.moveTo(capX + 18, centerY - 30);
+        ctx.lineTo(capX + 18, centerY + 30);
+        ctx.stroke();
+
+        // Charge bars
+        ctx.fillStyle = 'rgba(56,189,248,0.7)';
+        const chargeH = (vcap / rcVoltage) * 60;
+        ctx.fillRect(capX - 10, centerY - chargeH / 2, 6, chargeH);
+
+        // Curve
+        const plotX = leftX + 60;
+        const plotY = botY + 40;
+        const plotW = 260;
+        const plotH = 90;
+        ctx.strokeStyle = '#334155';
+        ctx.strokeRect(plotX, plotY, plotW, plotH);
+        ctx.strokeStyle = '#a855f7';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i <= 100; i++) {
+          const tt = (i / 100) * tau * 5;
+          const v = rcState === 'charging' ? rcVoltage * (1 - Math.exp(-tt / Math.max(0.001, tau))) : rcVoltage * Math.exp(-tt / Math.max(0.001, tau));
+          const x = plotX + (i / 100) * plotW;
+          const y = plotY + plotH - (v / rcVoltage) * plotH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        updateTelemetryState(t, 0, 0.5 * cFarad * vcap * vcap, new THREE.Vector3(vcap, 0, 0), 0, 0, {
+          custom1Name: 'Capacitor Voltage',
+          custom1Val: `${vcap.toFixed(2)} V`,
+          custom2Name: 'Time Constant τ',
+          custom2Val: `${tau.toFixed(3)} s`,
+          custom3Name: 'State',
+          custom3Val: rcState === 'charging' ? 'Charging' : 'Discharging'
+        });
+      }
+
+      // =======================================================================
+      // 21. PHOTOELECTRIC EFFECT
+      // =======================================================================
+      else if (activeMode === 'photoelectric') {
+        const t = simState.current.time || 0;
+        const hc = 1240;
+        const photonEnergy = hc / Math.max(1, peWavelength);
+        const maxKE = photonEnergy - peWorkFunction;
+        const emits = maxKE > 0;
+        const plateX = width - Math.max(90, 260 * U);
+        const plateTop = centerY - 150;
+        const plateH = 300;
+
+        // Metal plate
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(plateX, plateTop, 26, plateH);
+
+        // Photons
+        const rayCount = Math.round(4 + peIntensity / 12);
+        for (let i = 0; i < rayCount; i++) {
+          const offset = (i / rayCount) * plateH;
+          const progress = ((t * 0.45 + i / rayCount) % 1);
+          const x = 140 + progress * (plateX - 140);
+          const y = plateTop + offset;
+          ctx.strokeStyle = 'rgba(250,204,21,0.8)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + 26, y);
+          ctx.stroke();
+        }
+
+        // Ejected electrons
+        if (emits) {
+          for (let i = 0; i < 7; i++) {
+            const progress = (t * 0.4 + i / 7) % 1;
+            const x = plateX - progress * 240;
+            const y = centerY + Math.sin(progress * Math.PI * 2 + i) * 40;
+            ctx.fillStyle = `rgba(56,189,248,${1 - progress})`;
+            ctx.beginPath();
+            ctx.arc(x, y, 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        updateTelemetryState(t, Math.max(0, maxKE), 0, new THREE.Vector3(photonEnergy, maxKE, peStoppingVoltage), 0, 0, {
+          custom1Name: 'Photon Energy E',
+          custom1Val: `${photonEnergy.toFixed(2)} eV`,
+          custom2Name: 'Max Kinetic Energy',
+          custom2Val: `${Math.max(0, maxKE).toFixed(2)} eV`,
+          custom3Name: 'Emission',
+          custom3Val: emits ? 'Electrons emitted' : 'Below work function'
+        });
+      }
+
+      // =======================================================================
+      // 22. LORENTZ FORCE HELIX
+      // =======================================================================
+      else if (activeMode === 'lorentz') {
+        const t = simState.current.time || 0;
+        const bMag = Math.max(0.05, Math.hypot(lorBx, lorBy, lorBz));
+        const omega = (lorCharge * bMag) / Math.max(0.1, lorMass);
+        const radius = Math.min(150, (lorVx / Math.max(0.1, omega)) * 8);
+
+        // Field region
+        ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+        ctx.lineWidth = 1;
+        for (let x = 120 * U; x < width - 120 * U; x += 46) {
+          ctx.beginPath();
+          ctx.moveTo(x, 110);
+          ctx.lineTo(x, height - 110);
+          ctx.stroke();
+        }
+
+        // Helix (projected)
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i <= 320; i++) {
+          const s = (i / 320) * 16;
+          const px = 130 * U + s * 32 * U + Math.cos(omega * s) * radius * 0.4;
+          const py = centerY + Math.sin(omega * s) * radius;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        // Particle
+        const sNow = (t * 2) % 16;
+        const dotX = 130 * U + sNow * 32 * U + Math.cos(omega * sNow) * radius * 0.4;
+        const dotY = centerY + Math.sin(omega * sNow) * radius;
+        ctx.fillStyle = '#a855f7';
+        ctx.beginPath();
+        ctx.arc(Math.max(40, Math.min(width - 40, dotX)), Math.max(80, Math.min(height - 90, dotY)), 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        updateTelemetryState(t, 0.5 * lorMass * Math.hypot(lorVx, lorVy, lorVz), 0, new THREE.Vector3(dotX, dotY, 0), Math.hypot(lorVx, lorVy, lorVz), 0, {
+          custom1Name: 'Cyclotron Radius r',
+          custom1Val: `${(radius / 8).toFixed(2)} m`,
+          custom2Name: 'Cyclotron Frequency',
+          custom2Val: `${(omega / (2 * Math.PI)).toFixed(2)} Hz`,
+          custom3Name: 'Field Magnitude |B|',
+          custom3Val: `${bMag.toFixed(2)} T`
+        });
+      }
+
+      // =======================================================================
+      // 23. BLACK HOLE GRAVITATIONAL LENSING
+      // =======================================================================
+      else if (activeMode === 'black_hole') {
+        const radius = Math.min(40 + Math.max(0, bhMass) * 12, Math.min(width, height) * 0.16);
+        const cx = centerX;
+        const cy = centerY;
+
+        // Accretion disk
+        for (let i = 6; i >= 1; i--) {
+          ctx.strokeStyle = `rgba(245,158,11,${0.1 + i * 0.05})`;
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, radius * (1.5 + i * 0.22), radius * (0.5 + i * 0.07), 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Photon paths bending around the hole
+        ctx.lineWidth = 2;
+        for (let i = -3; i <= 3; i++) {
+          const impact = bhBeamImpact * 9 + Math.abs(i) * 26;
+          ctx.strokeStyle = 'rgba(56,189,248,0.6)';
+          ctx.beginPath();
+          ctx.moveTo(120, cy + i * 22);
+          ctx.quadraticCurveTo(cx - 60, cy + i * 22, cx, cy + Math.sign(i || 1) * Math.min(120, impact * 0.4));
+          ctx.quadraticCurveTo(cx + 60, cy + i * 22, width - 120, cy + i * 22);
+          ctx.stroke();
+        }
+
+        // Event horizon
+        ctx.fillStyle = '#000000';
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(168,85,247,0.9)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        updateTelemetryState(0, 0, 0, new THREE.Vector3(bhMass, bhBeamImpact, 0), 0, 0, {
+          custom1Name: 'Schwarzschild Radius',
+          custom1Val: `${(2.95 * bhMass).toFixed(2)} km`,
+          custom2Name: 'Deflection Angle',
+          custom2Val: `${((4 * 1.327e11) / Math.max(0.1, bhBeamImpact * 1e9)).toFixed(2)}°`,
+          custom3Name: 'Black Hole Mass',
+          custom3Val: `${bhMass.toFixed(1)} M☉`
+        });
+      }
+
+      // =======================================================================
+      // 24. CORIOLIS DEFLECTION
+      // =======================================================================
+      else if (activeMode === 'coriolis') {
+        const radius = Math.min(170, Math.min(width, height) * 0.38);
+        const cx = centerX;
+        const cy = centerY;
+        const t = simState.current.time || 0;
+
+        // Rotating disk
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Rotating spokes
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2 + t * corOmega * 0.4;
+          ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+          ctx.stroke();
+        }
+
+        // Straight inertial path vs rotating-frame deflected path
+        const travelTime = 2.4;
+        ctx.strokeStyle = 'rgba(148,163,184,0.55)';
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + radius * 0.9, cy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Deflected path, scaled so the end point stays inside the disk
+        const reach = Math.max(40, radius * 0.92);
+        const rawX = corSpeed * 9 * travelTime;
+        const rawY = 0.5 * Math.abs(corOmega) * corSpeed * 12 * travelTime * travelTime;
+        const rawLen = Math.max(1, Math.hypot(rawX, rawY));
+        const fit = rawLen > reach ? reach / rawLen : 1;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let i = 0; i <= 80; i++) {
+          const ss = (i / 80) * travelTime;
+          const x = cx + corSpeed * 9 * ss * fit;
+          const y = cy - 0.5 * corOmega * corSpeed * 12 * ss * ss * fit;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Projectile
+        const sNow = Math.min(t % travelTime, travelTime);
+        ctx.fillStyle = '#a855f7';
+        ctx.beginPath();
+        ctx.arc(cx + corSpeed * 9 * sNow * fit, cy - 0.5 * corOmega * corSpeed * 12 * sNow * sNow * fit, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        const deflect = 0.5 * corOmega * corSpeed * travelTime * travelTime;
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(deflect, corSpeed, corOmega), corSpeed, 0, {
+          custom1Name: 'Coriolis Accel a_c',
+          custom1Val: `${(2 * corOmega * corSpeed).toFixed(2)} m/s²`,
+          custom2Name: 'Deflection',
+          custom2Val: `${deflect.toFixed(2)} m`,
+          custom3Name: 'Frame Rotation Ω',
+          custom3Val: `${corOmega.toFixed(2)} rad/s`
+        });
+      }
+
+      // =======================================================================
+      // 25. RADIOACTIVE DECAY
+      // =======================================================================
+      else if (activeMode === 'nuclear_decay') {
+        const t = simState.current.time || 0;
+        const remainFraction = Math.pow(0.5, t / Math.max(0.1, nucHalfLife));
+        const total = Math.min(nucInitialN, 140);
+        const remaining = Math.round(total * remainFraction);
+        const cols = Math.max(6, Math.min(14, Math.floor((width - 60) / 24)));
+        const spacing = Math.max(14, Math.min(24, (width - 60) / cols));
+        const startX = centerX - ((cols - 1) * spacing) / 2;
+        const startY = Math.max(topSafe + 16, centerY - 120 * U);
+
+        for (let i = 0; i < total; i++) {
+          const x = startX + (i % cols) * spacing;
+          const y = startY + Math.floor(i / cols) * spacing;
+          const alive = i < remaining;
+          ctx.fillStyle = alive ? '#38bdf8' : 'rgba(100,116,139,0.35)';
+          ctx.beginPath();
+          ctx.arc(x, y, alive ? 7 : 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Decay curve
+        const plotW = Math.min(260, width - 60);
+        const plotH = Math.min(110, height * 0.18);
+        const plotX = centerX - plotW / 2;
+        const plotY = Math.max(startY + Math.ceil(total / cols) * spacing + 14, height - bottomSafe - plotH - 10);
+        ctx.strokeStyle = '#334155';
+        ctx.strokeRect(plotX, plotY, plotW, plotH);
+        ctx.strokeStyle = '#a855f7';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i <= 100; i++) {
+          const tt = (i / 100) * nucHalfLife * 4;
+          const frac = Math.pow(0.5, tt / Math.max(0.1, nucHalfLife));
+          const x = plotX + (i / 100) * plotW;
+          const y = plotY + plotH - frac * plotH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(remaining, total - remaining, 0), 0, 0, {
+          custom1Name: 'Remaining Nuclei',
+          custom1Val: `${remaining} / ${total}`,
+          custom2Name: 'Half Life t½',
+          custom2Val: `${nucHalfLife.toFixed(1)} s`,
+          custom3Name: 'Elapsed Time',
+          custom3Val: `${t.toFixed(1)} s`
+        });
+      }
+
+      // =======================================================================
+      // 26. 1D HEAT CONDUCTION
+      // =======================================================================
+      else if (activeMode === 'heat_conduction') {
+        const t = simState.current.time || 0;
+        const rodW = Math.min(width - 80, 560);
+        const rodX = centerX - rodW / 2;
+        const rodY = centerY - 30;
+        const rodH = 60;
+        const alpha = Math.min(1, (heaConductivity / 400) * (0.4 + t * 0.06));
+
+        // Rod with temperature gradient
+        const grad = ctx.createLinearGradient(rodX, 0, rodX + rodW, 0);
+        grad.addColorStop(0, `rgba(239,68,68,${0.35 + alpha * 0.6})`);
+        grad.addColorStop(1, `rgba(56,189,248,${0.35 + alpha * 0.4})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(rodX, rodY, rodW, rodH);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(rodX, rodY, rodW, rodH);
+
+        // Temperature curve (scaled to the rod so it never leaves the stage)
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i <= 100; i++) {
+          const x = rodX + (i / 100) * rodW;
+          const y = rodY - 44 * U + (i / 100) * 34 * U;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // End labels
+        ctx.fillStyle = '#f87171';
+        ctx.font = 'bold 12px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${heaTempLeft} K`, rodX + 30, rodY + rodH + 22);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(`${heaTempRight} K`, rodX + rodW - 30, rodY + rodH + 22);
+
+        const flux = (heaConductivity * (heaTempLeft - heaTempRight)) / 1.0;
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(heaTempLeft, heaTempRight, 0), 0, 0, {
+          custom1Name: 'Heat Flux q',
+          custom1Val: `${(flux / 1000).toFixed(1)} kW/m²`,
+          custom2Name: 'Conductivity k',
+          custom2Val: `${heaConductivity} W/m·K`,
+          custom3Name: 'ΔT',
+          custom3Val: `${(heaTempLeft - heaTempRight).toFixed(0)} K`
+        });
+      }
+
+      // =======================================================================
+      // 27. MICHELSON INTERFEROMETER
+      // =======================================================================
+      else if (activeMode === 'michelson') {
+        const cx = Math.max(120, centerX - 120 * U);
+        const cy = centerY;
+        const arm = Math.min(150, width * 0.22) * Math.max(0.7, U);
+
+        // Beamsplitter
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = 'rgba(148,163,184,0.7)';
+        ctx.fillRect(-6, -60, 12, 120);
+        ctx.restore();
+
+        // Mirrors
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(cx + arm, cy - 40);
+        ctx.lineTo(cx + arm, cy + 40);
+        ctx.moveTo(cx - 40, cy - arm);
+        ctx.lineTo(cx + 40, cy - arm);
+        ctx.stroke();
+
+        // Beams
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx - arm, cy);
+        ctx.lineTo(cx, cy);
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + arm, cy);
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx, cy - arm);
+        ctx.stroke();
+
+        // Fringe rings
+        const screenX = cx + arm + 40;
+        const rings = Math.max(1, Math.min(10, Math.round(micMirrorDisplacement * 4)));
+        for (let i = rings; i >= 1; i--) {
+          ctx.strokeStyle = `rgba(56,189,248,${0.15 + (i / rings) * 0.5})`;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(screenX + 90, cy, i * 13, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        updateTelemetryState(0, 0, 0, new THREE.Vector3(micWavelength, micMirrorDisplacement, 0), 0, 0, {
+          custom1Name: 'Fringe Shift',
+          custom1Val: `${((2 * micMirrorDisplacement * 1000) / micWavelength).toFixed(1)} fringes`,
+          custom2Name: 'Mirror Displacement',
+          custom2Val: `${micMirrorDisplacement.toFixed(2)} µm`,
+          custom3Name: 'Wavelength λ',
+          custom3Val: `${micWavelength.toFixed(1)} nm`
+        });
+      }
+
+      // =======================================================================
+      // 28. CYCLOTRON SPIRAL
+      // =======================================================================
+      else if (activeMode === 'cyclotron') {
+        const t = simState.current.time || 0;
+        const cx = centerX;
+        const cy = centerY;
+        const maxR = Math.min(width, height) * 0.34;
+        const turns = Math.max(2, Math.min(8, 4 + Math.round(cycMagneticB)));
+        const bMag = cycMagneticB;
+
+        // Dees
+        ctx.strokeStyle = 'rgba(148,163,184,0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR, Math.PI / 2, (3 * Math.PI) / 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR, -Math.PI / 2, Math.PI / 2);
+        ctx.stroke();
+
+        // Spiral path
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i <= 360; i++) {
+          const p = i / 360;
+          const ang = p * turns * Math.PI * 2;
+          const r = 18 + p * (maxR - 18);
+          const x = cx + Math.cos(ang) * r;
+          const y = cy + Math.sin(ang) * r; 
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Particle on the current turn
+        const pNow = ((t * 0.08 * Math.max(0.4, Math.min(2.5, cycMagneticB))) % 1);
+        const angNow = pNow * turns * Math.PI * 2;
+        const rNow = 18 + pNow * (maxR - 18);
+        ctx.fillStyle = '#a855f7';
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(angNow) * rNow, cy + Math.sin(angNow) * rNow, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Gap with accelerating field
+        ctx.strokeStyle = 'rgba(250,204,21,0.8)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - maxR);
+        ctx.lineTo(cx, cy + maxR);
+        ctx.stroke();
+
+        const freq = (cycMagneticB * 1.6e-19) / (2 * Math.PI * 1.67e-27);
+        updateTelemetryState(t, 0, 0, new THREE.Vector3(rNow, 0, 0), 0, 0, {
+          custom1Name: 'Cyclotron Frequency',
+          custom1Val: `${(freq / 1e6).toFixed(2)} MHz`,
+          custom2Name: 'Accelerating Voltage',
+          custom2Val: `${cycVoltage.toFixed(1)} kV`,
+          custom3Name: 'Magnetic Field B',
+          custom3Val: `${bMag.toFixed(1)} T`
+        });
+      }
+
+      // General fallback, kept only as a safety net.
       else {
         ctx.fillStyle = '#38bdf8';
         ctx.font = '16px monospace';
@@ -1399,6 +3030,8 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
   }, [
     is2DMode,
     activeMode,
+    isPlaying,
+    simSpeed,
     levEffortDist,
     levLoadDist,
     levLoadMass,
@@ -1421,7 +3054,81 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
     rlcFrequency,
     qntLevel,
     qntWellWidth,
-    showVectors
+    showVectors,
+    balVelocity,
+    balAngle,
+    balHeight,
+    balGravity,
+    balMass,
+    shaSourceSize,
+    shaObstacleDist,
+    shaObstacleSize,
+    magStrength,
+    magPoleDist,
+    penType,
+    penLength1,
+    penLength2,
+    penMass1,
+    penMass2,
+    penAngle1,
+    penAngle2,
+    penDamping,
+    oscMass,
+    oscSpringK,
+    oscDampingC,
+    oscInitialX,
+    colMass1,
+    colMass2,
+    colVel1,
+    colVel2,
+    colRestitution,
+    strFreq,
+    strAmplitude,
+    strTension,
+    strBoundary,
+    optWavelength,
+    optSlitSeparation,
+    optScreenDistance,
+    fluDensity,
+    fluInletVel,
+    fluRadiusIn,
+    fluRadiusOut,
+    thermoTemp,
+    thermoCount,
+    thermoVolume,
+    charges,
+    dopSourceSpeed,
+    dopFrequency,
+    rcVoltage,
+    rcResistance,
+    rcCapacitance,
+    rcState,
+    peWavelength,
+    peIntensity,
+    peWorkFunction,
+    peStoppingVoltage,
+    lorCharge,
+    lorMass,
+    lorVx,
+    lorVy,
+    lorVz,
+    lorBx,
+    lorBy,
+    lorBz,
+    bhMass,
+    bhBeamImpact,
+    corOmega,
+    corSpeed,
+    nucHalfLife,
+    nucInitialN,
+    heaConductivity,
+    heaTempLeft,
+    heaTempRight,
+    micWavelength,
+    micMirrorDisplacement,
+    cycMagneticB,
+    cycVoltage,
+    isTelemetryOpen
   ]);
 
   // All 30 Simulation Definitions Categorized
@@ -1479,9 +3186,26 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
   });
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 font-sans select-none">
+    <div className="flex h-screen w-screen overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
       {/* LEFT SIDEBAR: SIMULATION PICKER & CONTROLS */}
-      <aside className="w-84 border-r border-slate-800 bg-slate-900/95 backdrop-blur-xl flex flex-col z-30 shadow-2xl shrink-0">
+      {/* On small screens it slides in over the stage instead of crowding it. */}
+      {isSidebarOpen && (
+        <button
+          aria-label="Close simulation list"
+          onClick={() => setIsSidebarOpen(false)}
+          className="lg:hidden fixed inset-0 z-20 bg-slate-950/60"
+        />
+      )}
+      <aside
+        style={isSidebarOpen ? undefined : undefined}
+        className={cn(
+          'glass phys-drawer flex flex-col shrink-0 transition-transform duration-300',
+          // Phone: fixed drawer, hidden under -translate-x-full when closed.
+          // Desktop: static column that always shows.
+          'fixed inset-y-0 left-0 z-30 w-[288px] lg:static lg:translate-x-0 lg:w-84',
+          isSidebarOpen ? 'translate-x-0' : 'phys-drawer-closed -translate-x-full lg:translate-x-0',
+        )}
+      >
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center space-x-3">
             {onClose && (
@@ -1494,7 +3218,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
               </button>
             )}
             <div>
-              <h1 className="font-extrabold text-base bg-gradient-to-r from-sky-400 via-indigo-300 to-purple-400 bg-clip-text text-transparent">
+              <h1 className="theme-heading font-extrabold text-base bg-gradient-to-r from-sky-400 via-indigo-300 to-purple-400 bg-clip-text text-transparent">
                 Physics Lab Sandbox
               </h1>
               <p className="text-[11px] text-slate-400 font-medium">30 Multi-Level Simulations</p>
@@ -1575,6 +3299,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
                     onClick={() => {
                       setActiveMode(sim.id);
                       setSidebarTab('controls');
+                      setIsSidebarOpen(false);
                     }}
                     className={cn(
                       'w-full p-3 rounded-xl border text-left transition-all group relative overflow-hidden',
@@ -1714,7 +3439,17 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
       {/* MAIN WORKSPACE STAGE */}
       <main className="flex-1 relative h-full overflow-hidden flex flex-col">
         {/* TOP HUD */}
-        <header className="absolute top-4 left-4 z-20 flex items-center space-x-3 bg-slate-900/90 backdrop-blur-md px-4 py-2 rounded-2xl border border-slate-800 shadow-xl">
+        <header className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center gap-3">
+          <button
+            onClick={() => setIsSidebarOpen(true)}
+            className="glass lg:hidden flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-xl"
+            style={{ color: 'var(--ink)' }}
+            title="Open simulation list"
+          >
+            <Layers className="w-4 h-4" />
+            <span>{simulationsList.find((s) => s.id === activeMode)?.name || 'Simulations'}</span>
+          </button>
+          <div className="glass flex items-center space-x-3 px-4 py-2 rounded-2xl shadow-xl">
           {activeMode === 'ballistics' && (
             <button
               onClick={() => setBalViewMode(balViewMode === '2d' ? '3d' : '2d')}
@@ -1735,6 +3470,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
             <BarChart2 className="w-4 h-4" />
             <span>Telemetry</span>
           </button>
+          </div>
         </header>
 
         {/* 3D WebGL Layer */}
@@ -1745,8 +3481,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
           <canvas ref={canvas2dRef} className="w-full h-full block" />
         </div>
 
+        {is3DMode && (
+          <div className="glass absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full text-[11px] font-bold tabular-nums whitespace-nowrap" style={{ color: 'var(--ink)' }}>
+            {telemetry.custom1Name ? `${telemetry.custom1Name}: ${telemetry.custom1Val}` : ''}{telemetry.custom1Val && telemetry.custom2Val ? ' · ' : ''}{telemetry.custom2Val ? `${telemetry.custom2Name}: ${telemetry.custom2Val}` : ''}{telemetry.custom2Val && telemetry.custom3Val ? ' · ' : ''}{telemetry.custom3Val ? `${telemetry.custom3Name}: ${telemetry.custom3Val}` : ''}
+          </div>
+        )}
+
         {/* BOTTOM PLAYBACK TOOLBAR */}
-        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center space-x-4 bg-slate-900/90 backdrop-blur-md px-6 py-3 rounded-2xl border border-slate-800 shadow-2xl">
+        <div className="glass absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]">
           <button
             onClick={() => setIsPlaying(!isPlaying)}
             className="p-3 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-lg shadow-sky-500/30 hover:scale-105 active:scale-95 transition"
@@ -1784,7 +3526,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
               initial={{ y: 250, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 250, opacity: 0 }}
-              className="absolute bottom-24 left-6 right-6 h-52 bg-slate-900/95 backdrop-blur-xl border border-slate-800 z-30 rounded-2xl p-5 flex flex-col shadow-2xl overflow-hidden"
+              className="glass absolute bottom-24 left-3 right-3 sm:left-6 sm:right-6 z-30 rounded-2xl p-4 sm:p-5 flex flex-col shadow-2xl overflow-hidden"
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <div className="flex items-center space-x-2">
@@ -1796,20 +3538,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose })
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-4 mt-4 text-xs">
-                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                  <p className="text-slate-400 font-medium">{telemetry.custom1Name || 'Metric 1'}</p>
-                  <p className="text-base font-bold text-sky-400 mt-1">{telemetry.custom1Val || '---'}</p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-xs">
+                <div className="p-3 rounded-xl glass">
+                  <p className="font-medium" style={{ color: 'var(--ink-soft)' }}>{telemetry.custom1Name || 'Metric 1'}</p>
+                  <p className="text-base font-bold text-sky-400 mt-1 tabular-nums">{telemetry.custom1Val || '---'}</p>
                 </div>
-                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                  <p className="text-slate-400 font-medium">{telemetry.custom2Name || 'Metric 2'}</p>
-                  <p className="text-base font-bold text-purple-400 mt-1">{telemetry.custom2Val || '---'}</p>
+                <div className="p-3 rounded-xl glass">
+                  <p className="font-medium" style={{ color: 'var(--ink-soft)' }}>{telemetry.custom2Name || 'Metric 2'}</p>
+                  <p className="text-base font-bold text-purple-400 mt-1 tabular-nums">{telemetry.custom2Val || '---'}</p>
                 </div>
-                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                  <p className="text-slate-400 font-medium">{telemetry.custom3Name || 'Status'}</p>
-                  <p className="text-base font-bold text-emerald-400 mt-1">{telemetry.custom3Val || 'Active'}</p>
+                <div className="p-3 rounded-xl glass">
+                  <p className="font-medium" style={{ color: 'var(--ink-soft)' }}>{telemetry.custom3Name || 'Status'}</p>
+                  <p className="text-base font-bold text-emerald-400 mt-1 tabular-nums">{telemetry.custom3Val || 'Active'}</p>
                 </div>
-                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-center">
+                <div className="p-3 rounded-xl glass flex items-center justify-center">
                   <MathEq tex="\vec{F} = m\vec{a}" block />
                 </div>
               </div>

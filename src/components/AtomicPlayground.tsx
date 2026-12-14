@@ -33,6 +33,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { ALL_ELEMENTS_118, getFullElectronShells, ElementData } from '../data/elements118';
+import { disposeObject3D, releaseRenderer } from '../lib/three-cleanup';
+import { usePageVisible, createAdaptivePixelRatio } from '../lib/use-page-visible';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -341,6 +343,9 @@ function createTextSpriteTexture(text: string, subtext: string, isSelected: bool
 }
 
 export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, theme = 'dark' }) => {
+  // The render loop skips its work while the tab is hidden.
+  const pageVisible = usePageVisible();
+
   // Multi-Atom State (Support 1 to 15 atoms in scene)
   const [atoms, setAtoms] = useState<AtomState[]>([
     {
@@ -598,6 +603,22 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
   const pointerStart = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  // One WebGL renderer/scene/camera per mount. State changes rebuild only the
+  // meshes inside the existing scene, so the context count stays at 1.
+  const threeRef = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null>(null);
+  // Values the render loop and pointer handlers read live, without rebuilding.
+  const liveRef = useRef({ animSpeed: 1, isPaused: false, isPhysicsSimulating: false, isBoxSelectMode: false });
+  useEffect(() => {
+    liveRef.current = { animSpeed, isPaused, isPhysicsSimulating, isBoxSelectMode };
+  }, [animSpeed, isPaused, isPhysicsSimulating, isBoxSelectMode]);
+  // Released only when the playground unmounts, never on a state change.
+  useEffect(() => () => {
+    if (threeRef.current) {
+      releaseRenderer(threeRef.current.renderer, threeRef.current.scene);
+      threeRef.current = null;
+    }
+    if (cameraRef.current) cameraRef.current = null;
+  }, []);
 
   // Current Active Compound helper
   const activeCompound = compounds.find(c => selectedCompoundIds.includes(c.id));
@@ -876,43 +897,74 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     cameraRef.current.lookAt(controlsTargetRef.current);
   };
 
-  // THREE.JS Engine Effect
+  // THREE.JS Engine Effect. The renderer, scene and camera are created once
+  // per mount and reused; a state change removes the old meshes, disposes
+  // them, and builds fresh ones in the same scene.
   useEffect(() => {
     if (!mountRef.current) return;
 
-    const width = mountRef.current.clientWidth;
-    const height = mountRef.current.clientHeight;
+    const width = Math.max(1, mountRef.current.clientWidth);
+    const height = Math.max(1, mountRef.current.clientHeight);
 
-    // Scene
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
+    let renderer: THREE.WebGLRenderer;
+    let scene: THREE.Scene;
+    let adaptive3d: ReturnType<typeof createAdaptivePixelRatio> | null = null;
+    let camera: THREE.PerspectiveCamera;
 
-    // Camera initialization centered cleanly
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-    cameraRef.current = camera;
+    if (threeRef.current) {
+      renderer = threeRef.current.renderer;
+      scene = threeRef.current.scene;
+      camera = threeRef.current.camera;
+      scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
+      // Remove and dispose the previous meshes; lights and grid stay.
+      [...scene.children].forEach((child) => {
+        const ud = child.userData || {};
+        if (ud.atomId || ud.compoundId || child.name.startsWith('bondLine_') || child.name.startsWith('electronTransfer_') || child.name.startsWith('sharedCovalent_')) {
+          disposeObject3D(child);
+          scene.remove(child);
+        }
+      });
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    } else {
+      // Scene
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    mountRef.current.innerHTML = '';
-    mountRef.current.appendChild(renderer.domElement);
+      // Camera initialization centered cleanly
+      camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+      cameraRef.current = camera;
 
-    // Lighting
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
-    scene.add(ambientLight);
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(1);
+      adaptive3d = createAdaptivePixelRatio(renderer, () => ({
+        width: mountRef.current?.clientWidth ?? width,
+        height: mountRef.current?.clientHeight ?? height,
+      }));
+      mountRef.current.innerHTML = '';
+      mountRef.current.appendChild(renderer.domElement);
 
-    const dirLight1 = new THREE.DirectionalLight(0x06b6d4, 2.5);
-    dirLight1.position.set(20, 30, 20);
-    scene.add(dirLight1);
+      // Lighting
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+      scene.add(ambientLight);
 
-    const dirLight2 = new THREE.DirectionalLight(0xec4899, 1.8);
-    dirLight2.position.set(-20, -20, -20);
-    scene.add(dirLight2);
+      const dirLight1 = new THREE.DirectionalLight(0x06b6d4, 2.5);
+      dirLight1.position.set(20, 30, 20);
+      scene.add(dirLight1);
 
-    // Grid Floor Helper for spatial awareness
-    const gridHelper = new THREE.GridHelper(80, 40, 0x1e293b, 0x0f172a);
-    gridHelper.position.y = -8;
-    scene.add(gridHelper);
+      const dirLight2 = new THREE.DirectionalLight(0xec4899, 1.8);
+      dirLight2.position.set(-20, -20, -20);
+      scene.add(dirLight2);
+
+      // Grid Floor Helper for spatial awareness
+      const gridHelper = new THREE.GridHelper(80, 40, 0x1e293b, 0x0f172a);
+      gridHelper.position.y = -8;
+      scene.add(gridHelper);
+
+      threeRef.current = { renderer, scene, camera };
+    }
 
     // Raycaster for Clicking Atoms in 3D Space
     const raycaster = new THREE.Raycaster();
@@ -1333,7 +1385,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     const dom = mountRef.current;
 
     const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 0 && isBoxSelectMode) {
+      if (e.button === 0 && liveRef.current.isBoxSelectMode) {
         isBoxDragging = true;
         boxStart = { x: e.clientX, y: e.clientY };
         setIsMarqueeDragging(true);
@@ -1506,15 +1558,18 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     const animate = () => {
       animId = requestAnimationFrame(animate);
 
-      if (!isPaused) {
+      // Do no work at all while the tab is in the background.
+      if (!pageVisible.current) return;
+
+      if (!liveRef.current.isPaused) {
         // Rotate nuclei & orbit electrons
         sceneAtoms.forEach(aObj => {
-          aObj.nucleusGroup.rotation.y += 0.005 * animSpeed;
-          aObj.nucleusGroup.rotation.x += 0.002 * animSpeed;
+          aObj.nucleusGroup.rotation.y += 0.005 * liveRef.current.animSpeed;
+          aObj.nucleusGroup.rotation.x += 0.002 * liveRef.current.animSpeed;
 
           if (atoms.length === 1) {
             aObj.localElectrons.forEach(eObj => {
-              eObj.angle += eObj.speed * animSpeed;
+              eObj.angle += eObj.speed * liveRef.current.animSpeed;
               const pos = new THREE.Vector3(Math.cos(eObj.angle) * eObj.radius, 0, Math.sin(eObj.angle) * eObj.radius);
               pos.applyEuler(new THREE.Euler(eObj.tiltX, 0, eObj.tiltZ));
               eObj.mesh.position.copy(pos);
@@ -1523,7 +1578,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         });
 
         // SLOW, DELIBERATE, CLEAR ELECTRON FLOW TIME SPEED
-        const slowTime = Date.now() * 0.0004 * animSpeed;
+        const slowTime = Date.now() * 0.0004 * liveRef.current.animSpeed;
 
         if (atoms.length > 1) {
           // Update Bond Visualizations & Electron Flow between all pairs
@@ -1568,7 +1623,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           }
 
           // Pair-wise N-Body Inter-Atomic Physics Simulation
-          if (isPhysicsSimulating) {
+          if (liveRef.current.isPhysicsSimulating) {
             for (let i = 0; i < atoms.length; i++) {
               for (let j = i + 1; j < atoms.length; j++) {
                 if (sceneAtoms[i] && sceneAtoms[j]) {
@@ -1588,7 +1643,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
                   const fSpring = (curDist - targetR) * 0.2;
                   const netForceMag = fCoulomb - fSpring;
-                  const shiftStep = THREE.MathUtils.clamp(netForceMag * 0.03 * animSpeed, -0.3, 0.3);
+                  const shiftStep = THREE.MathUtils.clamp(netForceMag * 0.03 * liveRef.current.animSpeed, -0.3, 0.3);
 
                   if (Math.abs(shiftStep) > 0.001) {
                     g2.position.addScaledVector(dirVec, shiftStep);
@@ -1601,6 +1656,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       }
 
       renderer.render(scene, camera);
+      adaptive3d?.feed(performance.now());
     };
 
     animate();
@@ -1612,6 +1668,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
+      adaptive3d?.sync();
+      adaptive3d?.reset();
     };
 
     window.addEventListener('resize', handleResize);
@@ -1624,10 +1682,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       window.removeEventListener('mouseup', onMouseUp);
       dom.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', handleResize);
-      renderer.dispose();
+      // No context release here: this cleanup also runs when only the scene
+      // content changes. The unmount-only effect above drops the context.
     };
   }, [
-    atoms, compounds, selectedAtomId, selectedAtomIds, selectedCompoundIds, isBoxSelectMode, modelType, animSpeed, isPaused, isPhysicsSimulating, theme
+    atoms, compounds, selectedAtomId, selectedAtomIds, selectedCompoundIds, modelType, theme
   ]);
 
   // Filter elements for the modal picker
@@ -1663,7 +1722,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     <div className="fixed inset-0 z-50 bg-[#030712] text-slate-100 flex flex-col lg:flex-row overflow-hidden font-sans select-none">
       
       {/* TOP-LEFT BRAND & APPS BAR */}
-      <div className="absolute top-5 left-6 z-20 flex flex-wrap items-center gap-3 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2.5 pr-5 rounded-2xl shadow-2xl">
+      <div className="absolute top-4 left-4 sm:top-5 sm:left-6 z-20 flex flex-wrap items-center gap-3 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2.5 pr-5 rounded-2xl shadow-2xl max-w-[calc(100%-2rem)]">
         <button
           onClick={onClose}
           className="p-2.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-400 rounded-xl transition-all border border-cyan-500/40 hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-2 group"
@@ -1698,7 +1757,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       </div>
 
       {/* TOP-RIGHT CONTROLS FOR MULTI-ATOM & PERIODIC TABLE SEARCH */}
-      <div className="absolute top-5 right-6 z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl">
+      <div className="absolute top-20 left-4 right-4 sm:top-5 sm:right-6 sm:left-auto z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl justify-start sm:justify-end">
         {/* Box Drag Select Toggle */}
         <button
           onClick={() => setIsBoxSelectMode(!isBoxSelectMode)}
@@ -1805,7 +1864,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
         {/* INTER-ATOMIC INTERACTION READOUT BANNER (WHEN 2+ ATOMS ACTIVE) */}
         {(atoms.length > 1 || compounds.length > 0) && (
-          <div className="absolute top-20 left-1/2 -translate-x-1/2 z-10 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/40 px-6 py-3 rounded-2xl shadow-2xl flex flex-wrap items-center gap-6 text-xs font-mono">
+          <div className="absolute top-[13.5rem] sm:top-28 left-1/2 -translate-x-1/2 z-10 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/40 px-4 sm:px-6 py-3 rounded-2xl shadow-2xl flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-mono max-w-[calc(100%-2rem)]">
             <div>
               <span className="block text-[10px] text-slate-400 uppercase">Active Playground State</span>
               <span className="text-sm font-bold text-cyan-300">{atoms.length} Atoms &bull; {compounds.length} Compounds</span>
@@ -1836,7 +1895,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
         {/* MULTI-ITEM SELECTION BAR */}
         {(selectedAtomIds.length > 0 || selectedCompoundIds.length > 0) && (
-          <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/50 px-5 py-2.5 rounded-2xl shadow-2xl flex items-center gap-3">
+          <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/50 px-3 sm:px-5 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-2 sm:gap-3 max-w-[calc(100%-2rem)]">
             <div className="text-xs font-mono font-bold text-cyan-300">
               Selected: {selectedAtomIds.length} Atom(s), {selectedCompoundIds.length} Compound(s)
             </div>
@@ -1891,16 +1950,16 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         )}
 
         {/* Floating Canvas Navigation Hints */}
-        <div className="absolute bottom-6 left-6 z-10 flex flex-wrap items-center gap-3 bg-slate-950/80 backdrop-blur-xl border border-white/10 px-4 py-2.5 rounded-2xl text-xs text-slate-300 shadow-xl">
+        <div className="absolute bottom-4 left-4 right-4 lg:right-auto z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-slate-950/80 backdrop-blur-xl border border-white/10 px-4 py-2.5 rounded-2xl text-xs text-slate-300 shadow-xl lg:max-w-[620px]">
           <div className="flex items-center gap-1.5 text-cyan-400 font-mono font-bold">
             <MousePointer className="w-4 h-4" />
             <span>Click 3D Atom to Select</span>
           </div>
           <div className="h-4 w-px bg-white/10 mx-1" />
-          <span className="text-amber-300 font-bold">• Space: Toggle Box Select</span>
-          <span>• Click Empty / Esc: Deselect</span>
+          <span className="text-amber-300 font-bold hidden sm:inline">• Space: Toggle Box Select</span>
+          <span className="hidden md:inline">• Click Empty / Esc: Deselect</span>
           <span>• Drag: Orbit</span>
-          <span>• Shift / Right-drag: Pan</span>
+          <span className="hidden sm:inline">• Shift / Right-drag: Pan</span>
           <span>• Scroll: Zoom</span>
           
           <div className="h-4 w-px bg-white/10 mx-1" />
@@ -1916,7 +1975,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       </div>
 
       {/* RIGHT SIDEBAR: INTERACTIVE CONTROLS & QUANTUM METRICS */}
-      <div className="w-full lg:w-[440px] h-full bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-6 overflow-y-auto space-y-6 shrink-0 shadow-2xl">
+      <div className="w-full lg:w-[440px] h-full bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl">
         
         {/* ACTIVE SELECTION TABS FOR COMPOUNDS & ATOMS */}
         {(compounds.length > 0 || atoms.length > 1) && (

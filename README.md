@@ -1,5 +1,7 @@
 # IntelliSheet
 
+AAG Studios - AAG AI Maniac Builder.
+
 
 
 IntelliSheet is an AI-assisted study platform designed to help students generate structured notes, practice questions, and revision material more efficiently.
@@ -44,3 +46,6 @@ This repository is shared for portfolio and demonstration purposes only.
 
 No permission is granted to copy, modify, distribute, or use this code without explicit written consent.
 
+---
+
+AAG Studios - AAG AI Maniac Builder.
