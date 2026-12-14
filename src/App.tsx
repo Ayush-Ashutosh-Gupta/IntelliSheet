@@ -1,6 +1,6 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+/*
+ * Copyright (c) 2026 Ayush Ashutosh Gupta. All rights reserved.
+ * See the LICENSE file in this repository.
  */
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -857,6 +857,13 @@ const AvatarImage = ({ prefs, className }: { prefs: UserPreferences; className?:
 const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boolean, onClose: () => void, userPrefs: UserPreferences, onUpdatePrefs: (prefs: UserPreferences) => void }) => {
   const [localPrefs, setLocalPrefs] = useState(userPrefs);
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleSave = () => {
@@ -895,6 +902,14 @@ const LoginModal = ({ isOpen, onClose, userPrefs, onUpdatePrefs }: { isOpen: boo
         animate={{ opacity: 1, scale: 1, y: 0 }}
         className="relative w-full max-w-md glass-card p-6 sm:p-8 my-auto space-y-6"
       >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute top-4 right-4 w-9 h-9 rounded-xl glass-soft flex items-center justify-center text-zinc-400 hover:text-white transition"
+        >
+          <X className="w-4 h-4" />
+        </button>
         <div className="flex justify-center">
           <div className="w-16 h-16 bg-purple-500/20 rounded-2xl flex items-center justify-center">
             <Sparkles className="w-8 h-8 text-purple-400" />
@@ -2626,7 +2641,7 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
           <NeonButton variant="secondary" onClick={() => setSelectedItem(null)} className="px-6">
             <ChevronLeft className="w-5 h-5 mr-2" /> Back to History
           </NeonButton>
-          <div className="text-lg sm:text-xl font-bold theme-heading">{selectedItem.title}</div>
+          <div className="text-lg sm:text-xl font-bold theme-heading flex-1 min-w-0 text-right break-words [overflow-wrap:anywhere]">{selectedItem.title}</div>
         </div>
         <GlassCard className="p-6">
           {selectedItem.data?.content || selectedItem.data?.result ? (
@@ -2726,12 +2741,12 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-6">
-                    <div className="w-12 h-12 rounded-xl glass-soft flex items-center justify-center group-hover:bg-cyan-500/10 transition-colors">
+                  <div className="flex items-center gap-6 min-w-0 flex-1">
+                    <div className="w-12 h-12 rounded-xl glass-soft flex items-center justify-center group-hover:bg-cyan-500/10 transition-colors shrink-0">
                       <History className="w-6 h-6 text-zinc-400 group-hover:text-cyan-400" />
                     </div>
                     <div>
-                      <h4 className="font-bold text-white group-hover:text-cyan-400 transition-colors">{item.title}</h4>
+                      <h4 className="font-bold text-white group-hover:text-cyan-400 transition-colors break-words [overflow-wrap:anywhere]">{item.title}</h4>
                       <p className="text-xs theme-subtext font-bold uppercase tracking-widest mt-1">{item.module} • {new Date(item.timestamp).toLocaleDateString()}</p>
                     </div>
                   </div>

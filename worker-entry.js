@@ -10,6 +10,15 @@ function parseKeys(raw) {
   return raw.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 5);
 }
 
+function numberedKeys(env, prefix) {
+  const out = [];
+  for (let i = 1; i <= 5; i++) {
+    const v = env && env[prefix + '_' + i] ? String(env[prefix + '_' + i]).trim() : '';
+    if (v) out.push(v);
+  }
+  return out;
+}
+
 function parseRetryAfterMs(headers) {
   const h = headers && typeof headers.get === 'function' ? headers.get('Retry-After') : null;
   if (!h) return 0;
@@ -34,7 +43,7 @@ export default {
       }
 
       const pools = [];
-      const liteKeys = parseKeys(env && env.LITEROUTER_KEYS);
+      const liteKeys = numberedKeys(env, 'LiteRouter').concat(parseKeys(env && env.LITEROUTER_KEYS)).slice(0, 5);
       if (liteKeys.length > 0) pools.push({ base: 'https://api.literouter.com/v1', model: ((env && env.LITEROUTER_MODEL) || ['dee','pseek-flash:free'].join('')).trim(), keys: liteKeys });
       const unoKeys = parseKeys(env && env.UNOROUTER_KEYS);
       if (unoKeys.length > 0) pools.push({ base: 'https://api.unorouter.com/v1', model: ((env && env.UNOROUTER_MODEL) || ['gp','t-4o-mini'].join('')).trim(), keys: unoKeys });
