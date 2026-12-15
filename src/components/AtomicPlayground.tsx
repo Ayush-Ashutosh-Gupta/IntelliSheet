@@ -970,6 +970,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       dirLight2.position.set(-20, -10, -20);
       scene.add(dirLight2);
 
+      const rimPoint = new THREE.PointLight(0x38bdf8, 0.9, 60);
+      rimPoint.position.set(-18, 12, -14);
+      scene.add(rimPoint);
+
       // Grid Floor Helper for spatial awareness (merged to one draw call)
       const gridHelper = new THREE.GridHelper(80, 40, 0x1e293b, 0x0f172a);
       gridHelper.position.y = -8;
@@ -1007,7 +1011,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           const ballRadius = 2.2;
           const ballGeo = new THREE.SphereGeometry(ballRadius, 16, 12);
           sharedGeos.ball ??= ballGeo;
-          const ballMat = new THREE.MeshStandardMaterial({ color: colorInfo.main, roughness: 0.35, metalness: 0.15, emissive: colorInfo.emissive, emissiveIntensity: 0.25 });
+          const ballMat = new THREE.MeshStandardMaterial({ color: colorInfo.main, roughness: 0.3, metalness: 0.2, emissive: colorInfo.emissive, emissiveIntensity: 0.4 });
           const ballMesh = new THREE.Mesh(ballGeo, ballMat);
           ballMesh.userData = { atomId };
           nucleusGroup.add(ballMesh);
@@ -1317,7 +1321,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
               dashSize: 0.6,
               gapSize: 0.3,
               transparent: true,
-              opacity: 0.75
+              opacity: 0.9
             });
             const bondLine = new THREE.Line(bondLineGeo, bondLineMat);
             bondLine.name = `bondLine_${i}_${j}`;

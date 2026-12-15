@@ -563,13 +563,13 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     // One shared material set for every 3D object.
     const matBlue = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.16, metalness: 0.05 });
     const matPurple = new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.2, metalness: 0.05 });
-    const matSat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.28, metalness: 0.15 });
-    const matMoon = new THREE.MeshStandardMaterial({ color: 0xb6c2d4, roughness: 0.55, metalness: 0.25 });
+         const matSat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, emissive: 0x1e3a8a, emissiveIntensity: 0.15, roughness: 0.22, metalness: 0.35 });
+         const matMoon = new THREE.MeshStandardMaterial({ color: 0xb6c2d4, emissive: 0x334155, emissiveIntensity: 0.2, roughness: 0.45, metalness: 0.3 });
     const matMetal = new THREE.MeshStandardMaterial({ color: 0x9fb2c8, roughness: 0.34, metalness: 0.85 });
     const matDarkMetal = new THREE.MeshStandardMaterial({ color: 0x47597a, roughness: 0.42, metalness: 0.8 });
     const matAmber = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.1 });
-    const matStar = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-    const matHalo = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.16, depthWrite: false });
+         const matStar = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+         const matHalo = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.22, depthWrite: false });
     const trailBlue = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
     const trailPurple = new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.85 });
     const trailFaint = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.4 });
@@ -1299,6 +1299,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
 
       ctx.save();
       ctx.scale(dpr, dpr);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
 
       const tele = (...args: Parameters<typeof updateTelemetryState>) => {
         if (teleDue) updateTelemetryState(...args);
@@ -1309,6 +1313,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       if (isLight2) { bgGrad.addColorStop(0, '#eef3f8'); bgGrad.addColorStop(1, '#dbe7f2'); }
       else { bgGrad.addColorStop(0, '#070b12'); bgGrad.addColorStop(1, '#0a1220'); }
       ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+      // Subtle vignette for depth
+      const vig = ctx.createRadialGradient(width*0.5, height*0.5, Math.min(width,height)*0.35, width*0.5, height*0.5, Math.max(width,height)*0.75);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, isLight2 ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.35)');
+      ctx.fillStyle = vig;
       ctx.fillRect(0, 0, width, height);
 
       const centerX = width * 0.5;
