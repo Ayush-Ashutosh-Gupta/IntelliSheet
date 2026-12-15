@@ -482,21 +482,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const bg = isLight ? 0xe8eff6 : 0x070b12;
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(bg);
-    scene.fog = new THREE.Fog(bg, 95, 300);
+    // scene.fog disabled for performance
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 800);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.setPixelRatio(1);
     renderer.setSize(width, height);
     adaptive3dRef.current = null;
     rendererRef.current = renderer;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.BasicShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = isLight ? 1.0 : 1.12;
+    renderer.toneMapping = THREE.NoToneMapping;
     rendererRef.current = renderer;
 
     canvasRef.current.appendChild(renderer.domElement);
@@ -618,21 +617,22 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
 
     // --- Orbital objects ---
     const orbGroup = new THREE.Group();
-    const starMesh = new THREE.Mesh(new THREE.SphereGeometry(4, 48, 32), matStar);
+         const starMesh = new THREE.Mesh(new THREE.SphereGeometry(4, 6, 4), matStar);
     orbGroup.add(starMesh);
-    const haloMesh = new THREE.Mesh(new THREE.SphereGeometry(6.6, 48, 32), matHalo);
+         const haloMesh = new THREE.Mesh(new THREE.SphereGeometry(6.6, 12, 8), matHalo);
+     haloMesh.visible = false;
     orbGroup.add(haloMesh);
-    const satMesh = new THREE.Mesh(new THREE.SphereGeometry(1.2, 48, 32), matSat);
+         const satMesh = new THREE.Mesh(new THREE.SphereGeometry(1.2, 8, 6), matSat);
     satMesh.castShadow = true;
     orbGroup.add(satMesh);
-    const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 24), matMoon);
+         const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 6, 4), matMoon);
     orbGroup.add(moonMesh);
-         const orbTrail = makeTrailLine(300, trailBlue);
+         const orbTrail = makeTrailLine(10, trailBlue);
     orbGroup.add(orbTrail.line);
-         const moonTrail = makeTrailLine(200, trailPurple);
+         const moonTrail = makeTrailLine(8, trailPurple);
     orbGroup.add(moonTrail.line);
     const ringPts: THREE.Vector3[] = [];
-    for (let i = 0; i < 128; i++) { const a = (i / 128) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
+    for (let i = 0; i < 32; i++) { const a = (i / 32) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
     const ringLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ringPts), trailFaint);
     ringLine.frustumCulled = false;
     orbGroup.add(ringLine);
@@ -698,7 +698,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       // Cap the pixel ratio. A ratio of 2 on a big screen made the drawing
       // surface 4x larger than a phone canvas and dropped the frame rate
       // to about 12 FPS on the desktop test after a resize.
-      rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      rendererRef.current.setPixelRatio(1);
       rendererRef.current.setSize(w, h);
     };
 
@@ -1166,7 +1166,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const O = G.orbital;
         if (oState) {
           if (dt > 0) {
-            const steps = Math.min(8, Math.max(1, Math.round(dt / 0.016)));
+            const steps = Math.min(2, Math.max(1, Math.round(dt / 0.016)));
             const h = dt / steps;
             const mu = Math.max(1, live.orbG * live.orbCentralMass);
             for (let step = 0; step < steps; step++) {
@@ -1188,10 +1188,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
             }
             if (live.showTrails) {
               oState.trail.push(oState.satPos.clone());
-              if (oState.trail.length > 300) oState.trail.shift();
+              if (oState.trail.length > 10) oState.trail.shift();
               if (oState.moonTrail) {
                 oState.moonTrail.push(oState.moonPos.clone());
-                if (oState.moonTrail.length > 200) oState.moonTrail.shift();
+                if (oState.moonTrail.length > 8) oState.moonTrail.shift();
               }
             }
           }
