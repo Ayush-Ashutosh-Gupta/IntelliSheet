@@ -1010,3 +1010,11 @@ body {
 .atomic-bottombar::-webkit-scrollbar { display: none; }
 .atomic-topbar { scrollbar-width: none; }
 .atomic-topbar::-webkit-scrollbar { display: none; }
+
+/* Playground performance: avoid per-frame backdrop blur over the animating canvas. */
+.pg-root .glass,
+.pg-root .glass-soft,
+.pg-root .glass-card {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
