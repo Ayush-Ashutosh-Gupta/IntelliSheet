@@ -1004,3 +1004,9 @@ body {
   min-width: 44px;
   min-height: 44px;
 }
+
+.atomic-topbar > * { flex-shrink: 0; white-space: nowrap; }
+.atomic-bottombar { scrollbar-width: none; }
+.atomic-bottombar::-webkit-scrollbar { display: none; }
+.atomic-topbar { scrollbar-width: none; }
+.atomic-topbar::-webkit-scrollbar { display: none; }
