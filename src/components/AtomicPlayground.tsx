@@ -948,9 +948,9 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
       cameraRef.current = camera;
 
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
       renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.5));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.25));
       mountRef.current.innerHTML = '';
       mountRef.current.appendChild(renderer.domElement);
       renderer.domElement.style.width = '100%';
@@ -1774,7 +1774,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       const nh = mountRef.current.clientHeight;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.5));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.25));
       renderer.setSize(nw, nh);
       pinCanvasSize();
     };
@@ -1872,7 +1872,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       </div>
 
       {/* TOP-RIGHT CONTROLS FOR MULTI-ATOM & PERIODIC TABLE SEARCH */}
-      <div className="absolute top-20 left-4 right-4 sm:top-5 sm:right-6 sm:left-auto z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl justify-start sm:justify-end">
+      <div className="absolute top-20 left-4 right-4 sm:top-5 sm:right-6 sm:left-[230px] z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl justify-start sm:justify-end">
         {onSwitchPlayground && (
           <button
             type="button"
@@ -1965,11 +1965,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
         </button>
       </div>
 
-      {showHint && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-20 lg:bottom-auto lg:top-1/2 lg:-translate-y-1/2 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl">
+      {showHint && selectedAtomIds.length === 0 && selectedCompoundIds.length === 0 && (
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-20 lg:bottom-auto lg:top-1/2 lg:-translate-y-1/2 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl pointer-events-none">
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm font-bold text-white">How to use this playground</p>
-            <button type="button" aria-label="Dismiss hint" onClick={dismissHint} className="pg-icon-btn shrink-0 rounded-lg bg-white/10 border border-white/15 text-white">
+            <button type="button" aria-label="Dismiss hint" onClick={dismissHint} className="pg-icon-btn shrink-0 rounded-lg bg-white/10 border border-white/15 text-white pointer-events-auto">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -1978,7 +1978,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
             <li><strong className="text-cyan-300">Pinch</strong> with two fingers to zoom.</li>
             <li>Tap <strong className="text-cyan-300">Controls</strong> (bottom right) for atoms, models and settings.</li>
           </ul>
-          <button type="button" onClick={dismissHint} className="mt-3 w-full rounded-xl bg-cyan-500 px-4 py-3 text-sm font-bold text-slate-950">Got it</button>
+          <button type="button" onClick={dismissHint} className="mt-3 w-full rounded-xl bg-cyan-500 px-4 py-3 text-sm font-bold text-slate-950 pointer-events-auto">Got it</button>
         </div>
       )}
 
@@ -2037,7 +2037,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
         {/* MULTI-ITEM SELECTION BAR */}
         {(selectedAtomIds.length > 0 || selectedCompoundIds.length > 0) && (
           <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/50 px-3 sm:px-5 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-2 sm:gap-3 max-w-[calc(100%-2rem)]">
-            <div className="text-xs font-mono font-bold text-cyan-300">
+            <div className="w-full text-center text-xs font-mono font-bold text-cyan-300">
               Selected: {selectedAtomIds.length} Atom(s), {selectedCompoundIds.length} Compound(s)
             </div>
 
@@ -2122,7 +2122,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
           type="button"
           aria-label={isPanelOpen ? 'Close controls panel' : 'Open controls panel'}
           onClick={() => setIsPanelOpen((v) => !v)}
-          className="lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] z-50 flex items-center gap-2 px-4 py-3 rounded-full bg-cyan-500/90 text-slate-950 font-bold text-sm shadow-2xl border border-cyan-300/60"
+          className="lg:hidden fixed z-50 flex items-center gap-2 px-4 py-3 rounded-full bg-cyan-500/90 text-slate-950 font-bold text-sm shadow-2xl border border-cyan-300/60"
+          style={{ bottom: 'calc(0.75rem + env(safe-area-inset-bottom))', right: 'calc(0.75rem + env(safe-area-inset-right))' }}
         >
           <Sliders className="w-5 h-5" />
           <span>{isPanelOpen ? 'Close' : 'Controls'}</span>
@@ -2130,7 +2131,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       )}
       <div
         className={cn(
-          'atomic-sheet w-full lg:w-[440px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-5 lg:p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl pb-[env(safe-area-inset-bottom)]',
+          'atomic-sheet w-full lg:w-[440px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-5 lg:p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl',
           isPanelOpen && 'atomic-sheet-open'
         )}
         aria-hidden={isCompact && !isPanelOpen}
