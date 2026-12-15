@@ -1038,6 +1038,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     if (!is3DMode) return;
 
     let lastTime = performance.now();
+    const GYRO_POS = new THREE.Vector3(0, 4.15, 0);
     const idealVecs: THREE.Vector3[] = Array.from({ length: 220 }, () => new THREE.Vector3());
     const UP = new THREE.Vector3(0, 1, 0);
     const tmp = new THREE.Vector3();
@@ -1238,7 +1239,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
           }
           Gy.prec.rotation.y = gState.precessionAngle;
           Gy.spin.rotation.y = gState.spinAngle;
-          updateTelemetryState(simTime, 0.5 * (0.5 * live.gyroMass * 2.5 * 2.5) * live.gyroSpinRate * live.gyroSpinRate, live.gyroMass * 9.81 * 2.0, new THREE.Vector3(0, 4.15, 0), live.gyroSpinRate, 9.81, {
+          updateTelemetryState(simTime, 0.5 * (0.5 * live.gyroMass * 2.5 * 2.5) * live.gyroSpinRate * live.gyroSpinRate, live.gyroMass * 9.81 * 2.0, GYRO_POS, live.gyroSpinRate, 9.81, {
             custom1Name: 'Spin Rate ω_s',
             custom1Val: `${live.gyroSpinRate.toFixed(1)} rad/s`,
             custom2Name: 'Precession Freq Ω_p',
@@ -1300,9 +1301,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
       const width = canvas.parentElement?.clientWidth || window.innerWidth;
       const height = canvas.parentElement?.clientHeight || window.innerHeight;
 
-      if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
+      const targetW = Math.round(width * dpr);
+      const targetH = Math.round(height * dpr);
+      if (Math.abs(canvas.width - targetW) > 2 || Math.abs(canvas.height - targetH) > 2) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
 
       ctx.save();
@@ -3733,8 +3736,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
               <span className="font-bold text-sky-400 uppercase tracking-wider text-[11px]">
                 {simulationsList.find((s) => s.id === activeMode)?.name}
               </span>
-              <button onClick={resetSimulation} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" title="Reset Simulation">
+              <span className="block text-[10px] text-slate-400 leading-snug mt-0.5">
+                {simulationsList.find((s) => s.id === activeMode)?.desc}
+              </span>
+              <button onClick={resetSimulation} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1" title="Reset Simulation">
                 <RotateCcw className="w-3.5 h-3.5" />
+                <span className="text-[10px] font-bold hidden sm:inline">Reset</span>
               </button>
             </div>
 
@@ -3838,7 +3845,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
       {/* MAIN WORKSPACE STAGE */}
       <main className="flex-1 relative h-full overflow-hidden flex flex-col">
         {/* TOP HUD */}
-        <header className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center gap-3">
+        <header className="absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 z-20 flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={() => setIsSidebarOpen(true)}
             className="glass lg:hidden flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-xl"
@@ -3885,13 +3892,13 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
         </div>
 
         {is3DMode && (
-          <div className="glass absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full text-[11px] font-bold tabular-nums whitespace-nowrap" style={{ color: 'var(--ink)' }}>
+          <div className="glass absolute top-[4.25rem] sm:top-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full text-[11px] font-bold tabular-nums whitespace-nowrap max-w-[calc(100%-1.5rem)] overflow-hidden text-ellipsis" style={{ color: 'var(--ink)' }}>
             {telemetry.custom1Name ? `${telemetry.custom1Name}: ${telemetry.custom1Val}` : ''}{telemetry.custom1Val && telemetry.custom2Val ? ' · ' : ''}{telemetry.custom2Val ? `${telemetry.custom2Name}: ${telemetry.custom2Val}` : ''}{telemetry.custom2Val && telemetry.custom3Val ? ' · ' : ''}{telemetry.custom3Val ? `${telemetry.custom3Name}: ${telemetry.custom3Val}` : ''}
           </div>
         )}
 
         {showHint && (
-          <div className="absolute left-1/2 -translate-x-1/2 bottom-24 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl">
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-20 sm:bottom-24 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <p className="text-sm font-bold text-white">How to use this playground</p>
               <button type="button" aria-label="Dismiss hint" onClick={dismissHint} className="pg-icon-btn shrink-0 rounded-lg bg-white/10 border border-white/15 text-white">
@@ -3908,7 +3915,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
         )}
 
         {/* BOTTOM PLAYBACK TOOLBAR */}
-        <div className="glass absolute left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]" style={{ position: 'absolute', bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
+        <div className="glass absolute left-1/2 -translate-x-1/2 z-20 flex items-center justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1rem)] overflow-x-auto" style={{ position: 'absolute', bottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}>
           <button
             onClick={() => setIsPlaying(!isPlaying)}
             className="p-3 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-lg shadow-sky-500/30 hover:scale-105 active:scale-95 transition"
@@ -3916,14 +3923,15 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
             {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
           </button>
 
-          <button onClick={resetSimulation} className="pg-icon-btn p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition" title="Reset Simulation">
+          <button onClick={resetSimulation} className="pg-icon-btn px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition flex items-center gap-1.5" title="Reset Simulation">
             <RotateCcw className="w-4 h-4" />
+            <span className="hidden sm:inline text-xs font-bold">Reset</span>
           </button>
 
           <div className="h-6 w-px bg-slate-800" />
 
           {/* Speed Selector */}
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {[0.2, 0.5, 1.0, 2.0, 5.0].map((speed) => (
               <button
                 key={speed}
@@ -3946,7 +3954,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
               initial={{ y: 250, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 250, opacity: 0 }}
-              className="glass absolute bottom-24 left-3 right-3 sm:left-6 sm:right-6 z-30 rounded-2xl p-4 sm:p-5 flex flex-col shadow-2xl overflow-hidden"
+              className="glass absolute bottom-48 sm:bottom-24 left-3 right-3 sm:left-6 sm:right-6 z-30 rounded-2xl p-4 sm:p-5 flex flex-col shadow-2xl overflow-hidden"
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <div className="flex items-center space-x-2">

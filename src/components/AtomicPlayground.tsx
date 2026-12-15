@@ -1630,8 +1630,6 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
     const animate = () => {
       animId = requestAnimationFrame(animate);
 
-      // temporary profiling
-
       // Do no work at all while the tab is in the background or off screen.
       if (!pageVisible.current || !inViewRef.current) return;
       // timing stored at end
@@ -1878,7 +1876,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       </div>
 
       {/* TOP-RIGHT CONTROLS FOR MULTI-ATOM & PERIODIC TABLE SEARCH */}
-      <div className="absolute top-20 left-4 right-4 sm:top-5 sm:right-6 sm:left-[230px] z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl justify-start sm:justify-end">
+      <div className="absolute top-20 left-3 right-3 sm:top-5 sm:right-6 sm:left-[230px] z-20 flex items-center gap-2 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl overflow-x-auto atomic-topbar">
         {onSwitchPlayground && (
           <button
             type="button"
@@ -2011,7 +2009,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
 
         {/* INTER-ATOMIC INTERACTION READOUT BANNER (WHEN 2+ ATOMS ACTIVE) */}
         {(atoms.length > 1 || compounds.length > 0) && (
-          <div className="absolute top-[13.5rem] sm:top-28 left-1/2 -translate-x-1/2 z-10 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/40 px-4 sm:px-6 py-3 rounded-2xl shadow-2xl flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-mono max-w-[calc(100%-2rem)]">
+          <div className="absolute top-28 sm:top-28 left-1/2 -translate-x-1/2 z-10 bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/40 px-4 sm:px-6 py-3 rounded-2xl shadow-2xl flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-mono max-w-[calc(100%-2rem)]">
             <div>
               <span className="block text-[10px] text-slate-400 uppercase">Active Playground State</span>
               <span className="text-sm font-bold text-cyan-300">{atoms.length} Atoms &bull; {compounds.length} Compounds</span>
@@ -2097,7 +2095,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
         )}
 
         {/* Floating Canvas Navigation Hints */}
-        <div className="absolute bottom-4 left-4 right-4 lg:right-auto z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-slate-950/80 backdrop-blur-xl border border-white/10 px-4 py-2.5 rounded-2xl text-xs text-slate-300 shadow-xl lg:max-w-[620px]">
+        <div className="absolute bottom-4 left-3 right-3 lg:right-auto z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-slate-950/80 backdrop-blur-xl border border-white/10 px-4 py-2.5 rounded-2xl text-xs text-slate-300 shadow-xl lg:max-w-[620px] overflow-x-auto atomic-bottombar">
           <div className="flex items-center gap-1.5 text-cyan-400 font-mono font-bold">
             <MousePointer className="w-4 h-4" />
             <span>Click 3D Atom to Select</span>
