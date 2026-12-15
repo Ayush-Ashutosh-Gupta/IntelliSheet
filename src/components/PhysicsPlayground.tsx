@@ -167,6 +167,7 @@ interface GasParticle {
 
 export interface PhysicsPlaygroundProps {
   onClose?: () => void;
+  onSwitchPlayground?: (target: 'atomic' | 'physics') => void;
   theme?: 'dark' | 'light';
 }
 
@@ -191,9 +192,12 @@ function pushTrail(tr: TrailLine, pts: THREE.Vector3[]) {
 }
 const clampRadius = (v: number) => Math.max(6, Math.min(220, v));
 
-export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, theme = 'dark' }) => {
+export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, onSwitchPlayground, theme = 'dark' }) => {
   // Render loops skip their work while the tab is hidden.
   const pageVisible = usePageVisible();
+  const inView3dRef = useRef(true);
+  const inView2dRef = useRef(true);
+  const bgCacheRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
 
   // Navigation & Filter State
   const [activeMode, setActiveMode] = useState<PhysicsMode>('ballistics');
@@ -694,10 +698,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       if (!canvasRef.current || !rendererRef.current || !cameraRef.current) return;
       const w = canvasRef.current.clientWidth;
       const h = canvasRef.current.clientHeight;
-      // Cap the pixel ratio. A ratio of 2 on a big screen made the drawing
-      // surface 4x larger than a phone canvas and dropped the frame rate
-      // to about 12 FPS on the desktop test after a resize.
-      rendererRef.current.setPixelRatio(1);
+      // Cap the pixel ratio: 1 on phones, 1.5 on desktop.
+      const cap = window.innerWidth < 1024 ? 1 : 1.5;
+      rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       rendererRef.current.setSize(w, h);
     };
 
@@ -705,8 +708,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const stageResizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => handleResize()) : undefined;
     if (stageResizeObserver && canvasRef.current) stageResizeObserver.observe(canvasRef.current);
 
+    const stageIntersectionObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver((entries) => {
+      inView3dRef.current = entries.some((e) => e.isIntersecting);
+    }) : undefined;
+    if (stageIntersectionObserver && canvasRef.current) stageIntersectionObserver.observe(canvasRef.current);
+
     return () => {
       stageResizeObserver?.disconnect();
+      stageIntersectionObserver?.disconnect();
       window.removeEventListener('resize', handleResize);
       if (animFrameId.current) cancelAnimationFrame(animFrameId.current);
       animFrameId.current = null;
@@ -1037,7 +1046,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const animate = (now: number) => {
       animFrameId.current = requestAnimationFrame(animate);
 
-      if (!pageVisible.current) {
+      if (!pageVisible.current || !inView3dRef.current) {
         lastTime = now;
         return;
       }
@@ -1271,8 +1280,8 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const render2D = () => {
       frameId = requestAnimationFrame(render2D);
 
-      // Do no work at all while the tab is in the background.
-      if (!pageVisible.current) {
+      // Do no work at all while the tab is in the background or off screen.
+      if (!pageVisible.current || !inView2dRef.current) {
         lastClock = performance.now();
         return;
       }
@@ -1287,7 +1296,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       lastClock = clockNow;
       simState.current.time = (simState.current.time || 0) + clockDt;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = window.innerWidth < 1024 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const width = canvas.parentElement?.clientWidth || window.innerWidth;
       const height = canvas.parentElement?.clientHeight || window.innerHeight;
 
@@ -1299,7 +1308,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+      ctx.imageSmoothingQuality = 'low';
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
@@ -1308,23 +1317,46 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       };
 
       const isLight2 = live2.theme === 'light';
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-      if (isLight2) { bgGrad.addColorStop(0, '#eef3f8'); bgGrad.addColorStop(1, '#dbe7f2'); }
-      else { bgGrad.addColorStop(0, '#070b12'); bgGrad.addColorStop(1, '#0a1220'); }
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, width, height);
-      // Subtle vignette for depth
-      const vig = ctx.createRadialGradient(width*0.5, height*0.5, Math.min(width,height)*0.35, width*0.5, height*0.5, Math.max(width,height)*0.75);
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, isLight2 ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.35)');
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, width, height);
+      // Background + vignette are drawn into a cache canvas once per size/theme/grid state.
+      // (Grid is cached together with them, see below.)
 
       const centerX = width * 0.5;
       const centerY = height * 0.5;
       const U = Math.max(0.55, Math.min(1, Math.min(width, height) / 560));
       const topSafe = height * 0.16;
       const bottomSafe = height * 0.3;
+
+      // Draw (and cache) background, vignette and grid once per size/theme/grid state.
+      const cacheKey = `${width}x${height}|${isLight2}|${live2.showGrid}|${U.toFixed(3)}`;
+      if (!bgCacheRef.current || bgCacheRef.current.key !== cacheKey) {
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        const cctx = c.getContext('2d');
+        if (cctx) {
+          const bgGrad = cctx.createLinearGradient(0, 0, 0, height);
+          if (isLight2) { bgGrad.addColorStop(0, '#eef3f8'); bgGrad.addColorStop(1, '#dbe7f2'); }
+          else { bgGrad.addColorStop(0, '#070b12'); bgGrad.addColorStop(1, '#0a1220'); }
+          cctx.fillStyle = bgGrad;
+          cctx.fillRect(0, 0, width, height);
+          const vig = cctx.createRadialGradient(width * 0.5, height * 0.5, Math.min(width, height) * 0.35, width * 0.5, height * 0.5, Math.max(width, height) * 0.75);
+          vig.addColorStop(0, 'rgba(0,0,0,0)');
+          vig.addColorStop(1, isLight2 ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.35)');
+          cctx.fillStyle = vig;
+          cctx.fillRect(0, 0, width, height);
+          if (live2.showGrid) {
+            cctx.strokeStyle = isLight2 ? 'rgba(91,113,134,0.10)' : 'rgba(148,163,184,0.07)';
+            cctx.lineWidth = 1;
+            const gs = 36 * U;
+            cctx.beginPath();
+            for (let x = (width / 2) % gs; x < width; x += gs) { cctx.moveTo(x, 0); cctx.lineTo(x, height); }
+            for (let y = (height / 2) % gs; y < height; y += gs) { cctx.moveTo(0, y); cctx.lineTo(width, y); }
+            cctx.stroke();
+          }
+        }
+        bgCacheRef.current = { key: cacheKey, canvas: c };
+      }
+      if (bgCacheRef.current) ctx.drawImage(bgCacheRef.current.canvas, 0, 0, width, height);
       const darkLine = isLight2 ? '#5b7186' : '#94a3b8';
       const showVectors = live2.showVectors;
       const showTrails = live2.showTrails;
@@ -1348,15 +1380,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.closePath(); ctx.fill();
       };
 
-      if (live2.showGrid) {
-        ctx.strokeStyle = isLight2 ? 'rgba(91,113,134,0.10)' : 'rgba(148,163,184,0.07)';
-        ctx.lineWidth = 1;
-        const gs = 36 * U;
-        ctx.beginPath();
-        for (let x = (width / 2) % gs; x < width; x += gs) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
-        for (let y = (height / 2) % gs; y < height; y += gs) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
-        ctx.stroke();
-      }
+      // Grid is cached above; nothing to draw here.
 
       // -----------------------------------------------------------------------
       // SCENE CHROME: title row + stat strip (premium look for every 2D scene)
@@ -3377,8 +3401,16 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
 
     frameId = requestAnimationFrame(render2D);
 
+    const intersectionObserver = typeof IntersectionObserver !== 'undefined' && canvas2dRef.current
+      ? new IntersectionObserver((entries) => {
+          inView2dRef.current = entries.some((e) => e.isIntersecting);
+        })
+      : undefined;
+    if (intersectionObserver && canvas2dRef.current) intersectionObserver.observe(canvas2dRef.current);
+
     return () => {
       cancelAnimationFrame(frameId);
+      intersectionObserver?.disconnect();
     };
   }, [
     is2DMode,
@@ -3552,7 +3584,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       <aside
         aria-hidden={isCompact && !isSidebarOpen}
         className={cn(
-          'glass phys-drawer phys-sheet flex flex-col shrink-0 transition-transform duration-300',
+          'glass phys-drawer phys-sheet flex flex-col shrink-0 transition-transform duration-300 pb-[env(safe-area-inset-bottom)]',
           // Phone: bottom sheet. Desktop: static column that always shows.
           'fixed inset-y-0 left-0 z-30 w-[288px] lg:static lg:translate-x-0 lg:w-84',
           isSidebarOpen ? 'phys-sheet-open translate-x-0' : 'phys-drawer-closed -translate-x-full lg:translate-x-0',
@@ -3582,6 +3614,15 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
               <p className="text-[11px] text-slate-400 font-medium">30 Multi-Level Simulations</p>
             </div>
           </div>
+          {onSwitchPlayground && (
+            <button
+              type="button"
+              onClick={() => onSwitchPlayground('atomic')}
+              className="ml-auto px-3 py-1.5 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-bold hover:bg-cyan-500/30 transition"
+            >
+              Atomic Lab
+            </button>
+          )}
         </div>
 
         {/* Sidebar Nav Tabs */}
@@ -3625,7 +3666,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
               </div>
 
               {/* Grade Level Pills */}
-              <div className="flex items-center space-x-1 text-[10px] font-bold">
+              <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
                 {[
                   { id: 'all', label: 'All Grades' },
                   { id: 'elem', label: 'Elementary (5th-8th)' },
@@ -3867,7 +3908,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         )}
 
         {/* BOTTOM PLAYBACK TOOLBAR */}
-        <div className="glass absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]">
+        <div className="glass absolute bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)] pb-[env(safe-area-inset-bottom)]">
           <button
             onClick={() => setIsPlaying(!isPlaying)}
             className="p-3 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-lg shadow-sky-500/30 hover:scale-105 active:scale-95 transition"
@@ -3882,7 +3923,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           <div className="h-6 w-px bg-slate-800" />
 
           {/* Speed Selector */}
-          <div className="flex items-center space-x-1">
+          <div className="flex flex-wrap items-center gap-1">
             {[0.2, 0.5, 1.0, 2.0, 5.0].map((speed) => (
               <button
                 key={speed}

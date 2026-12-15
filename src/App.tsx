@@ -606,34 +606,14 @@ const CosmicBackground = ({ theme }: { theme: 'dark' | 'light' }) => {
     if (window.matchMedia('(hover: none)').matches) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-    let raf = 0;
-    let targetX = 0;
-    let targetY = 0;
-    let currentX = 0;
-    let currentY = 0;
-
-    const tick = () => {
-      raf = 0;
-      currentX += (targetX - currentX) * 0.09;
-      currentY += (targetY - currentY) * 0.09;
-      if (glowRef.current) {
-        glowRef.current.style.transform = `translate3d(${currentX}px, ${currentY}px, 0)`;
-      }
-      if (Math.abs(targetX - currentX) > 0.5 || Math.abs(targetY - currentY) > 0.5) {
-        raf = requestAnimationFrame(tick);
-      }
-    };
-
     const onMove = (e: MouseEvent) => {
-      targetX = e.clientX;
-      targetY = e.clientY;
-      if (!raf) raf = requestAnimationFrame(tick);
+      if (!glowRef.current) return;
+      glowRef.current.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
     };
 
     window.addEventListener('mousemove', onMove, { passive: true });
     return () => {
       window.removeEventListener('mousemove', onMove);
-      if (raf) cancelAnimationFrame(raf);
     };
   }, []);
 
@@ -3587,7 +3567,7 @@ export default function App() {
         return (
           <ErrorBoundary label="Atomic Playground 3D" onBack={() => setActiveModule('dashboard')}>
             <React.Suspense fallback={<PlaygroundLoader label="Atomic Playground" />}>
-              <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+              <AtomicPlayground onClose={() => setActiveModule('dashboard')} onSwitchPlayground={(t) => setActiveModule(t === 'atomic' ? 'atomic-playground' : 'physics-playground')} theme={theme} />
             </React.Suspense>
           </ErrorBoundary>
         );
@@ -3595,7 +3575,7 @@ export default function App() {
         return (
           <ErrorBoundary label="Physics Playground 3D" onBack={() => setActiveModule('dashboard')}>
             <React.Suspense fallback={<PlaygroundLoader label="Physics Playground" />}>
-              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} onSwitchPlayground={(t) => setActiveModule(t === 'atomic' ? 'atomic-playground' : 'physics-playground')} theme={theme} />
             </React.Suspense>
           </ErrorBoundary>
         );
@@ -3629,7 +3609,7 @@ export default function App() {
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-hidden">
           <ErrorBoundary label="Physics Playground 3D" onBack={() => setActiveModule('dashboard')}>
             <React.Suspense fallback={<PlaygroundLoader label="Physics Playground" />}>
-              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+              <PhysicsPlayground onClose={() => setActiveModule('dashboard')} onSwitchPlayground={(t) => setActiveModule(t === 'atomic' ? 'atomic-playground' : 'physics-playground')} theme={theme} />
             </React.Suspense>
           </ErrorBoundary>
         </div>
@@ -3643,7 +3623,7 @@ export default function App() {
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-hidden">
           <ErrorBoundary label="Atomic Playground 3D" onBack={() => setActiveModule('dashboard')}>
             <React.Suspense fallback={<PlaygroundLoader label="Atomic Playground" />}>
-              <AtomicPlayground onClose={() => setActiveModule('dashboard')} theme={theme} />
+              <AtomicPlayground onClose={() => setActiveModule('dashboard')} onSwitchPlayground={(t) => setActiveModule(t === 'atomic' ? 'atomic-playground' : 'physics-playground')} theme={theme} />
             </React.Suspense>
           </ErrorBoundary>
         </div>
