@@ -699,7 +699,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
       const w = canvasRef.current.clientWidth;
       const h = canvasRef.current.clientHeight;
       // Cap the pixel ratio: 1 on phones, 1.5 on desktop.
-      const cap = window.innerWidth < 1024 ? 1 : 1.5;
+      const cap = window.innerWidth < 1024 ? 1 : 1.25;
       rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       rendererRef.current.setSize(w, h);
     };
@@ -3584,7 +3584,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
       <aside
         aria-hidden={isCompact && !isSidebarOpen}
         className={cn(
-          'glass phys-drawer phys-sheet flex flex-col shrink-0 transition-transform duration-300 pb-[env(safe-area-inset-bottom)]',
+          'glass phys-drawer phys-sheet flex flex-col shrink-0 transition-transform duration-300',
           // Phone: bottom sheet. Desktop: static column that always shows.
           'fixed inset-y-0 left-0 z-30 w-[288px] lg:static lg:translate-x-0 lg:w-84',
           isSidebarOpen ? 'phys-sheet-open translate-x-0' : 'phys-drawer-closed -translate-x-full lg:translate-x-0',
@@ -3908,7 +3908,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
         )}
 
         {/* BOTTOM PLAYBACK TOOLBAR */}
-        <div className="glass absolute bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)] pb-[env(safe-area-inset-bottom)]">
+        <div className="glass absolute left-1/2 -translate-x-1/2 z-20 flex items-center flex-wrap justify-center gap-2 sm:gap-4 px-3 sm:px-6 py-2.5 sm:py-3 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]" style={{ position: 'absolute', bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
           <button
             onClick={() => setIsPlaying(!isPlaying)}
             className="p-3 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-lg shadow-sky-500/30 hover:scale-105 active:scale-95 transition"

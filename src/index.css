@@ -955,6 +955,7 @@ body {
   border-radius: 20px 20px 0 0;
   padding-top: 0;
   overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom);
 }
 .atomic-sheet-open {
   transform: translateY(0);
@@ -988,6 +989,7 @@ body {
     transform: translateY(105%) !important;
     transition: transform 0.28s ease !important;
     overscroll-behavior: contain;
+    padding-bottom: env(safe-area-inset-bottom);
   }
   .phys-sheet-open {
     transform: translateY(0) !important;
