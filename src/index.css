@@ -884,3 +884,121 @@ body {
 @media (min-width: 1024px) {
   .phys-drawer { position: static !important; transform: none !important; }
 }
+
+/* ---------- Playground phone-first sizing ----------
+   The playground root fills the visible viewport (dvh tracks the mobile
+   browser bars) and never scrolls sideways. The canvas layer takes no
+   touch gestures itself so dragging never fights page scroll. */
+.pg-root {
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  max-width: 100dvw;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.pg-canvas-layer {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.pg-canvas-layer canvas {
+  display: block;
+  touch-action: none;
+}
+/* Touch-first control sizes inside the playgrounds. */
+.pg-root button,
+.pg-root input[type='range'],
+.pg-root input[type='text'],
+.pg-root input[type='search'] {
+  min-height: 44px;
+}
+.pg-root input[type='range'] {
+  height: 44px;
+  margin: 0;
+  background: transparent;
+}
+.pg-root input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+}
+.pg-root input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  margin-top: -11px;
+}
+.pg-root .pg-icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Bottom sheet on phones, side column from the lg breakpoint up. */
+.atomic-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  height: 62dvh;
+  max-height: 62dvh;
+  width: 100%;
+  z-index: 40;
+  transform: translateY(105%);
+  transition: transform 0.28s ease;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: none;
+  border-radius: 20px 20px 0 0;
+  padding-top: 0;
+  overscroll-behavior: contain;
+}
+.atomic-sheet-open {
+  transform: translateY(0);
+}
+@media (min-width: 1024px) {
+  .atomic-sheet {
+    position: static;
+    transform: none;
+    height: auto;
+    max-height: none;
+    width: 440px;
+    border-top: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0;
+  }
+}
+/* Physics drawer now slides from the bottom on phones too, so the stage
+   keeps its full width and height when the sheet is closed. */
+@media (max-width: 1023px) {
+  .phys-sheet {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    height: 62dvh !important;
+    max-height: 62dvh !important;
+    border-radius: 20px 20px 0 0 !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.14) !important;
+    transform: translateY(105%) !important;
+    transition: transform 0.28s ease !important;
+    overscroll-behavior: contain;
+  }
+  .phys-sheet-open {
+    transform: translateY(0) !important;
+  }
+}
+/* Visible button labels may stay compact, but the tap area is always
+   at least 44px tall (content-box padding trick keeps glyph size). */
+.pg-root button {
+  min-height: 44px;
+}
+.pg-root .pg-icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
