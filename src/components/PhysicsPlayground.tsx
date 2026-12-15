@@ -491,11 +491,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height);
-    const adaptive3d = createAdaptivePixelRatio(renderer, () => ({
-      width: canvasRef.current?.clientWidth ?? width,
-      height: canvasRef.current?.clientHeight ?? height,
-    }));
-    adaptive3dRef.current = adaptive3d;
+    adaptive3dRef.current = null;
     rendererRef.current = renderer;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.BasicShadowMap;
@@ -631,9 +627,9 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     orbGroup.add(satMesh);
     const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 24), matMoon);
     orbGroup.add(moonMesh);
-    const orbTrail = makeTrailLine(600, trailBlue);
+         const orbTrail = makeTrailLine(300, trailBlue);
     orbGroup.add(orbTrail.line);
-    const moonTrail = makeTrailLine(400, trailPurple);
+         const moonTrail = makeTrailLine(200, trailPurple);
     orbGroup.add(moonTrail.line);
     const ringPts: THREE.Vector3[] = [];
     for (let i = 0; i < 128; i++) { const a = (i / 128) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
@@ -702,9 +698,8 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       // Cap the pixel ratio. A ratio of 2 on a big screen made the drawing
       // surface 4x larger than a phone canvas and dropped the frame rate
       // to about 12 FPS on the desktop test after a resize.
+      rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       rendererRef.current.setSize(w, h);
-      adaptive3d.sync();
-      adaptive3d.reset();
     };
 
     window.addEventListener('resize', handleResize);
@@ -1171,7 +1166,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const O = G.orbital;
         if (oState) {
           if (dt > 0) {
-            const steps = Math.min(40, Math.max(1, Math.round(dt / 0.004)));
+            const steps = Math.min(8, Math.max(1, Math.round(dt / 0.016)));
             const h = dt / steps;
             const mu = Math.max(1, live.orbG * live.orbCentralMass);
             for (let step = 0; step < steps; step++) {
@@ -1193,10 +1188,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
             }
             if (live.showTrails) {
               oState.trail.push(oState.satPos.clone());
-              if (oState.trail.length > 600) oState.trail.shift();
+              if (oState.trail.length > 300) oState.trail.shift();
               if (oState.moonTrail) {
                 oState.moonTrail.push(oState.moonPos.clone());
-                if (oState.moonTrail.length > 400) oState.moonTrail.shift();
+                if (oState.moonTrail.length > 200) oState.moonTrail.shift();
               }
             }
           }
@@ -1248,7 +1243,6 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
 
       if (rendererRef.current && sceneRef.current && cameraRef.current && is3DMode) {
         rendererRef.current.render(sceneRef.current, cameraRef.current);
-        adaptive3dRef.current?.feed(now);
       }
     };
 
@@ -1294,7 +1288,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
       lastClock = clockNow;
       simState.current.time = (simState.current.time || 0) + clockDt;
 
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const width = canvas.parentElement?.clientWidth || window.innerWidth;
       const height = canvas.parentElement?.clientHeight || window.innerHeight;
 
