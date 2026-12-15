@@ -1840,15 +1840,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const wx = centerX - wellW / 2;
         const wy = Math.max(topSafe + 20, centerY - 110 * U);
 
-        // Potential Infinite Walls
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(wx - 30, wy, 30, 220);
-        ctx.fillRect(wx + wellW, wy, 30, 220);
+        // Potential Infinite Walls (shaded)
+        const wallGrad = ctx.createLinearGradient(0, wy, 0, wy + 220);
+        wallGrad.addColorStop(0, '#475569'); wallGrad.addColorStop(1, '#0f172a');
+        ctx.fillStyle = wallGrad;
+        rr(wx - 30, wy, 30, 220, 4); ctx.fill();
+        rr(wx + wellW, wy, 30, 220, 4); ctx.fill();
 
-        // Wavefunction ψ_n(x)
+        // Wavefunction ψ_n(x) (gradient)
         const t = simState.current.time;
-        ctx.strokeStyle = '#38bdf8';
+        const wGrad = ctx.createLinearGradient(wx, wy, wx + wellW, wy);
+        wGrad.addColorStop(0, '#38bdf8'); wGrad.addColorStop(0.5, '#a855f7'); wGrad.addColorStop(1, '#38bdf8');
+        ctx.strokeStyle = wGrad;
         ctx.lineWidth = 3.5;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         for (let x = 0; x <= wellW; x += 2) {
           const normX = x / wellW;
@@ -3126,21 +3131,28 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           const x = startX + (i % cols) * spacing;
           const y = startY + Math.floor(i / cols) * spacing;
           const alive = i < remaining;
-          ctx.fillStyle = alive ? '#38bdf8' : 'rgba(100,116,139,0.35)';
-          ctx.beginPath();
-          ctx.arc(x, y, alive ? 7 : 4, 0, Math.PI * 2);
-          ctx.fill();
+          const nGrad = ctx.createRadialGradient(x - 2, y - 2, 1, x, y, alive ? 7 : 4);
+          nGrad.addColorStop(0, alive ? '#7dd3fc' : '#94a3b8');
+          nGrad.addColorStop(1, alive ? '#0369a1' : '#334155');
+          ctx.fillStyle = nGrad;
+          ctx.beginPath(); ctx.arc(x, y, alive ? 7 : 4, 0, Math.PI * 2); ctx.fill();
         }
 
-        // Decay curve
+        // Decay curve (gradient plot)
         const plotW = Math.min(260, width - 60);
         const plotH = Math.min(110, height * 0.18);
         const plotX = centerX - plotW / 2;
         const plotY = Math.max(startY + Math.ceil(total / cols) * spacing + 14, height - bottomSafe - plotH - 10);
-        ctx.strokeStyle = '#334155';
-        ctx.strokeRect(plotX, plotY, plotW, plotH);
+        const pGrad = ctx.createLinearGradient(plotX, plotY, plotX, plotY + plotH);
+        pGrad.addColorStop(0, isLight2 ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)');
+        pGrad.addColorStop(1, isLight2 ? 'rgba(226,232,240,0.4)' : 'rgba(30,41,59,0.5)');
+        ctx.fillStyle = pGrad;
+        rr(plotX, plotY, plotW, plotH, 6); ctx.fill();
+        ctx.strokeStyle = isLight2 ? '#94a3b8' : '#475569';
+        ctx.lineWidth = 2;
+        rr(plotX, plotY, plotW, plotH, 6); ctx.stroke();
         ctx.strokeStyle = '#a855f7';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 3;
         ctx.beginPath();
         for (let i = 0; i <= 100; i++) {
           const tt = (i / 100) * nucHalfLife * 4;
@@ -3222,17 +3234,23 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const cy = centerY;
         const arm = Math.min(150, width * 0.22) * Math.max(0.7, U);
 
-        // Beamsplitter
+        // Beamsplitter (shaded)
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = 'rgba(148,163,184,0.7)';
+        const bsGrad = ctx.createLinearGradient(-6, -60, 6, 60);
+        bsGrad.addColorStop(0, 'rgba(203,213,225,0.9)');
+        bsGrad.addColorStop(1, 'rgba(100,116,139,0.7)');
+        ctx.fillStyle = bsGrad;
         ctx.fillRect(-6, -60, 12, 120);
         ctx.restore();
 
-        // Mirrors
-        ctx.strokeStyle = '#64748b';
+        // Mirrors (shaded)
+        const mirGrad = ctx.createLinearGradient(cx - 40, cy - arm, cx + 40, cy + arm);
+        mirGrad.addColorStop(0, '#94a3b8'); mirGrad.addColorStop(1, '#475569');
+        ctx.strokeStyle = mirGrad;
         ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(cx + arm, cy - 40);
         ctx.lineTo(cx + arm, cy + 40);
@@ -3240,9 +3258,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.lineTo(cx + 40, cy - arm);
         ctx.stroke();
 
-        // Beams
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
+        // Beams (gradient)
+        const beamGrad = ctx.createLinearGradient(cx - arm, cy, cx + arm, cy);
+        beamGrad.addColorStop(0, '#ef4444'); beamGrad.addColorStop(0.5, '#fca5a5'); beamGrad.addColorStop(1, '#ef4444');
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(cx - arm, cy);
         ctx.lineTo(cx, cy);
@@ -3284,9 +3305,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const turns = Math.max(2, Math.min(8, 4 + Math.round(cycMagneticB)));
         const bMag = cycMagneticB;
 
-        // Dees
-        ctx.strokeStyle = 'rgba(148,163,184,0.45)';
-        ctx.lineWidth = 2;
+        // Dees (shaded)
+        const deeGrad = ctx.createLinearGradient(cx - maxR, cy, cx + maxR, cy);
+        deeGrad.addColorStop(0, 'rgba(148,163,184,0.6)'); deeGrad.addColorStop(0.5, 'rgba(56,189,248,0.4)'); deeGrad.addColorStop(1, 'rgba(148,163,184,0.6)');
+        ctx.strokeStyle = deeGrad;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.arc(cx, cy, maxR, Math.PI / 2, (3 * Math.PI) / 2);
         ctx.stroke();
@@ -3294,9 +3318,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.arc(cx, cy, maxR, -Math.PI / 2, Math.PI / 2);
         ctx.stroke();
 
-        // Spiral path
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
+        // Spiral path (gradient)
+        const spGrad = ctx.createLinearGradient(cx - maxR, cy, cx + maxR, cy);
+        spGrad.addColorStop(0, '#38bdf8'); spGrad.addColorStop(1, '#a855f7');
+        ctx.strokeStyle = spGrad;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         for (let i = 0; i <= 360; i++) {
           const p = i / 360;
