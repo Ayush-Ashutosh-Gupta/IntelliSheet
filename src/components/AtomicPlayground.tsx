@@ -1624,12 +1624,17 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
     let renderedOnce = false;
     let cameraDirty = true;
     let lastTime = performance.now();
+    const tmpPos = new THREE.Vector3();
+    const tmpEuler = new THREE.Euler();
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
 
+      // temporary profiling
+
       // Do no work at all while the tab is in the background or off screen.
       if (!pageVisible.current || !inViewRef.current) return;
+      // timing stored at end
 
       const now = performance.now();
       let dt = (now - lastTime) / 1000;
@@ -1646,9 +1651,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
           if (atoms.length === 1) {
             aObj.localElectrons.forEach(eObj => {
               eObj.angle += eObj.speed * 60 * dt * liveRef.current.animSpeed;
-              const pos = new THREE.Vector3(Math.cos(eObj.angle) * eObj.radius, 0, Math.sin(eObj.angle) * eObj.radius);
-              pos.applyEuler(new THREE.Euler(eObj.tiltX, 0, eObj.tiltZ));
-              eObj.mesh.position.copy(pos);
+              tmpPos.set(Math.cos(eObj.angle) * eObj.radius, 0, Math.sin(eObj.angle) * eObj.radius);
+              tmpEuler.set(eObj.tiltX, 0, eObj.tiltZ);
+              tmpPos.applyEuler(tmpEuler);
+              eObj.mesh.position.copy(tmpPos);
             });
           }
         });

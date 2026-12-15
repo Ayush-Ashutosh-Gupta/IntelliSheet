@@ -1010,7 +1010,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     customs?: { custom1Name?: string; custom1Val?: string; custom2Name?: string; custom2Val?: string; custom3Name?: string; custom3Val?: string }
   ) => {
     const now = performance.now();
-    if (now - lastTeleRef.current < 90) return;
+    if (now - lastTeleRef.current < 200) return;
     lastTeleRef.current = now;
     setTelemetry({
       time,
