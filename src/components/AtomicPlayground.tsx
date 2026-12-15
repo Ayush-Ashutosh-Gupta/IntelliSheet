@@ -1197,8 +1197,17 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           }
 
           const lineGeo = new THREE.BufferGeometry().setFromPoints(wavePoints);
+          const vc = new Float32Array(wavePoints.length * 3);
+          const c1 = new THREE.Color(isSelected ? (atomId === 'atom1' ? 0x06b6d4 : 0xc084fc) : 0x64748b);
+          const c2 = new THREE.Color(0xa855f7);
+          for (let s = 0; s < wavePoints.length; s++) {
+            const mix = s / Math.max(1, wavePoints.length - 1);
+            const cc = c1.clone().lerp(c2, mix);
+            vc[s * 3] = cc.r; vc[s * 3 + 1] = cc.g; vc[s * 3 + 2] = cc.b;
+          }
+          lineGeo.setAttribute('color', new THREE.BufferAttribute(vc, 3));
           const lineMat = new THREE.LineBasicMaterial({
-            color: isSelected ? (atomId === 'atom1' ? 0x06b6d4 : 0xc084fc) : 0x64748b,
+            vertexColors: true,
             transparent: true,
             opacity: isSelected ? 0.75 : 0.4
           });
