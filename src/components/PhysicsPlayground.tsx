@@ -6,6 +6,7 @@ import 'katex/dist/katex.min.css';
 import { disposeObject3D, releaseRenderer } from '../lib/three-cleanup';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { usePageVisible, createAdaptivePixelRatio } from '../lib/use-page-visible';
+import { useIsCompact } from '../lib/use-container-size';
 import {
   ArrowLeft,
   Play,
@@ -199,6 +200,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
   const [sidebarTab, setSidebarTab] = useState<'simulations' | 'controls'>('simulations');
   // On small screens the sidebar becomes a drawer so the stage stays visible.
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const isCompact = useIsCompact();
+  const [showHint, setShowHint] = useState<boolean>(() => {
+    try { return !localStorage.getItem('intellisheet_physics_hint_seen'); } catch { return true; }
+  });
+  const dismissHint = () => {
+    setShowHint(false);
+    try { localStorage.setItem('intellisheet_physics_hint_seen', '1'); } catch { /* private mode */ }
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<GradeLevel>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
@@ -699,8 +708,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     };
 
     window.addEventListener('resize', handleResize);
+    const stageResizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => handleResize()) : undefined;
+    if (stageResizeObserver && canvasRef.current) stageResizeObserver.observe(canvasRef.current);
 
     return () => {
+      stageResizeObserver?.disconnect();
       window.removeEventListener('resize', handleResize);
       if (animFrameId.current) cancelAnimationFrame(animFrameId.current);
       animFrameId.current = null;
@@ -3186,7 +3198,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
   });
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
+    <div className="pg-root flex overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
       {/* LEFT SIDEBAR: SIMULATION PICKER & CONTROLS */}
       {/* On small screens it slides in over the stage instead of crowding it. */}
       {isSidebarOpen && (
@@ -3197,15 +3209,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         />
       )}
       <aside
-        style={isSidebarOpen ? undefined : undefined}
+        aria-hidden={isCompact && !isSidebarOpen}
         className={cn(
-          'glass phys-drawer flex flex-col shrink-0 transition-transform duration-300',
-          // Phone: fixed drawer, hidden under -translate-x-full when closed.
-          // Desktop: static column that always shows.
+          'glass phys-drawer phys-sheet flex flex-col shrink-0 transition-transform duration-300',
+          // Phone: bottom sheet. Desktop: static column that always shows.
           'fixed inset-y-0 left-0 z-30 w-[288px] lg:static lg:translate-x-0 lg:w-84',
-          isSidebarOpen ? 'translate-x-0' : 'phys-drawer-closed -translate-x-full lg:translate-x-0',
+          isSidebarOpen ? 'phys-sheet-open translate-x-0' : 'phys-drawer-closed -translate-x-full lg:translate-x-0',
         )}
       >
+        <div className="lg:hidden flex items-center justify-between px-4 pt-2 pb-1">
+          <span className="text-xs font-bold text-slate-300">Simulations &amp; Parameters</span>
+          <button type="button" aria-label="Close panel" onClick={() => setIsSidebarOpen(false)} className="pg-icon-btn rounded-lg bg-slate-800 border border-slate-700 text-slate-200">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center space-x-3">
             {onClose && (
@@ -3474,16 +3491,37 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         </header>
 
         {/* 3D WebGL Layer */}
-        <div ref={canvasRef} className={cn('absolute inset-0 w-full h-full transition-opacity duration-300', is3DMode ? 'opacity-100 z-10' : 'opacity-0 -z-10 pointer-events-none')} />
+        <div ref={canvasRef} className={cn('pg-canvas-layer absolute inset-0 w-full h-full transition-opacity duration-300', is3DMode ? 'opacity-100 z-10' : 'opacity-0 -z-10 pointer-events-none')} />
 
         {/* 2D HTML5 Layer */}
         <div className={cn('absolute inset-0 w-full h-full transition-opacity duration-300', is2DMode ? 'opacity-100 z-10' : 'opacity-0 -z-10 pointer-events-none')}>
-          <canvas ref={canvas2dRef} className="w-full h-full block" />
+          <canvas
+            ref={canvas2dRef}
+            className="pg-canvas-layer w-full h-full block touch-none"
+            aria-label="Physics simulation stage. Drag to interact."
+          />
         </div>
 
         {is3DMode && (
           <div className="glass absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full text-[11px] font-bold tabular-nums whitespace-nowrap" style={{ color: 'var(--ink)' }}>
             {telemetry.custom1Name ? `${telemetry.custom1Name}: ${telemetry.custom1Val}` : ''}{telemetry.custom1Val && telemetry.custom2Val ? ' · ' : ''}{telemetry.custom2Val ? `${telemetry.custom2Name}: ${telemetry.custom2Val}` : ''}{telemetry.custom2Val && telemetry.custom3Val ? ' · ' : ''}{telemetry.custom3Val ? `${telemetry.custom3Name}: ${telemetry.custom3Val}` : ''}
+          </div>
+        )}
+
+        {showHint && (
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-24 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-sm font-bold text-white">How to use this playground</p>
+              <button type="button" aria-label="Dismiss hint" onClick={dismissHint} className="pg-icon-btn shrink-0 rounded-lg bg-white/10 border border-white/15 text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-300">
+              <li><strong className="text-sky-300">Drag</strong> on the stage to move things and orbit the view.</li>
+              <li><strong className="text-sky-300">Pinch</strong> with two fingers to zoom in the 3D view.</li>
+              <li>Tap the simulation name (top left) for experiments and parameters.</li>
+            </ul>
+            <button type="button" onClick={dismissHint} className="mt-3 w-full rounded-xl bg-sky-500 px-4 py-3 text-sm font-bold text-white">Got it</button>
           </div>
         )}
 
@@ -3496,7 +3534,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
             {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
           </button>
 
-          <button onClick={resetSimulation} className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition" title="Reset Simulation">
+          <button onClick={resetSimulation} className="pg-icon-btn p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition" title="Reset Simulation">
             <RotateCcw className="w-4 h-4" />
           </button>
 

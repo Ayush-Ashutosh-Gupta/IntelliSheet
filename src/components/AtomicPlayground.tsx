@@ -36,6 +36,7 @@ import { twMerge } from 'tailwind-merge';
 import { ALL_ELEMENTS_118, getFullElectronShells, ElementData } from '../data/elements118';
 import { disposeObject3D, releaseRenderer } from '../lib/three-cleanup';
 import { usePageVisible, createAdaptivePixelRatio } from '../lib/use-page-visible';
+import { useIsCompact } from '../lib/use-container-size';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -340,6 +341,15 @@ function createTextSpriteTexture(text: string, subtext: string, isSelected: bool
 export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, theme = 'dark' }) => {
   // The render loop skips its work while the tab is hidden.
   const pageVisible = usePageVisible();
+  const isCompact = useIsCompact();
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
+  const [showHint, setShowHint] = useState<boolean>(() => {
+    try { return !localStorage.getItem('intellisheet_atomic_hint_seen'); } catch { return true; }
+  });
+  const dismissHint = () => {
+    setShowHint(false);
+    try { localStorage.setItem('intellisheet_atomic_hint_seen', '1'); } catch { /* private mode */ }
+  };
 
   // Multi-Atom State (Support 1 to 15 atoms in scene)
   const [atoms, setAtoms] = useState<AtomState[]>([
@@ -924,6 +934,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
+      if (renderer.domElement.parentElement !== mountRef.current) {
+        mountRef.current.innerHTML = '';
+        mountRef.current.appendChild(renderer.domElement);
+      }
     } else {
       // Scene
       scene = new THREE.Scene();
@@ -942,6 +956,9 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       }));
       mountRef.current.innerHTML = '';
       mountRef.current.appendChild(renderer.domElement);
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
 
       // Lighting
       const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
@@ -1368,7 +1385,31 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
     const dom = mountRef.current;
 
-    const onMouseDown = (e: MouseEvent) => {
+    const pointers = new Map<number, { x: number; y: number }>();
+    let lastPinchDist = 0;
+    let pinchMoved = false;
+
+    const onPointerDown = (e: PointerEvent) => {
+      try { dom.setPointerCapture(e.pointerId); } catch { /* already released */ }
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (e.pointerType === 'touch' && pointers.size === 2) {
+        const pts = [...pointers.values()];
+        lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchMoved = true;
+        isDragging = false;
+        isBoxDragging = false;
+        setIsMarqueeDragging(false);
+        return;
+      }
+      if (e.pointerType === 'touch' && pointers.size > 1) return;
+      if (e.pointerType === 'touch' && liveRef.current.isBoxSelectMode) {
+        isBoxDragging = true;
+        boxStart = { x: e.clientX, y: e.clientY };
+        setIsMarqueeDragging(true);
+        setMarqueeStart({ x: e.clientX, y: e.clientY });
+        setMarqueeCurrent({ x: e.clientX, y: e.clientY });
+        return;
+      }
       if (e.button === 0 && liveRef.current.isBoxSelectMode) {
         isBoxDragging = true;
         boxStart = { x: e.clientX, y: e.clientY };
@@ -1384,7 +1425,21 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       pointerStart.current = { x: e.clientX, y: e.clientY };
     };
 
-    const onMouseMove = (e: MouseEvent) => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (e.pointerType === 'touch' && pointers.size === 2) {
+        const pts = [...pointers.values()];
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (lastPinchDist > 0 && d > 0) {
+          const dir = camera.position.clone().sub(controlsTargetRef.current).normalize();
+          const cur = camera.position.distanceTo(controlsTargetRef.current);
+          const next = THREE.MathUtils.clamp(cur * (lastPinchDist / d), 6, 200);
+          camera.position.copy(controlsTargetRef.current).add(dir.multiplyScalar(next));
+          cameraDirty = true;
+        }
+        lastPinchDist = d;
+        return;
+      }
       if (isBoxDragging) {
         setMarqueeCurrent({ x: e.clientX, y: e.clientY });
         return;
@@ -1420,7 +1475,15 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       prevMouse = { x: e.clientX, y: e.clientY };
     };
 
-    const onMouseUp = (e: MouseEvent) => {
+    const onPointerUp = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { lastPinchDist = 0; }
+      if (pinchMoved && e.pointerType === 'touch') {
+        pinchMoved = false;
+        isDragging = false;
+        if (pointers.size === 0) { isBoxDragging = false; setIsMarqueeDragging(false); }
+        return;
+      }
       if (isBoxDragging && dom) {
         isBoxDragging = false;
         setIsMarqueeDragging(false);
@@ -1533,10 +1596,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       cameraDirty = true;
     };
 
-    dom.addEventListener('mousedown', onMouseDown);
+    dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('pointermove', onPointerMove);
+    dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('contextmenu', onContextMenu);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
 
     // Animation & Physics Loop
@@ -1676,6 +1740,13 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
     animate();
 
+    const pinCanvasSize = () => {
+      const el = renderer.domElement;
+      el.style.width = '100%';
+      el.style.height = '100%';
+      el.style.display = 'block';
+    };
+    pinCanvasSize();
     const handleResize = () => {
       if (!mountRef.current) return;
       const nw = mountRef.current.clientWidth;
@@ -1683,18 +1754,23 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       if (adaptive3d) { adaptive3d.sync(); adaptive3d.reset(); } else { renderer.setSize(nw, nh); }
+      pinCanvasSize();
     };
 
     window.addEventListener('resize', handleResize);
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => handleResize()) : undefined;
+    if (resizeObserver && mountRef.current) resizeObserver.observe(mountRef.current);
 
     return () => {
       cancelAnimationFrame(animId);
-      dom.removeEventListener('mousedown', onMouseDown);
+      dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointermove', onPointerMove);
+      dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
       dom.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', handleResize);
+      if (typeof resizeObserver !== 'undefined') resizeObserver.disconnect();
       // No context release here: this cleanup also runs when only the scene
       // content changes. The unmount-only effect above drops the context.
     };
@@ -1732,10 +1808,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#030712] text-slate-100 flex flex-col lg:flex-row overflow-hidden font-sans select-none">
+    <div className="pg-root fixed inset-0 z-50 bg-[#030712] text-slate-100 flex flex-col lg:flex-row overflow-hidden font-sans select-none">
       
       {/* TOP-LEFT BRAND & APPS BAR */}
-      <div className="absolute top-4 left-4 sm:top-5 sm:left-6 z-20 flex flex-wrap items-center gap-3 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2.5 pr-5 rounded-2xl shadow-2xl max-w-[calc(100%-2rem)]">
+      <div className="absolute top-3 left-3 sm:top-5 sm:left-6 z-20 flex flex-wrap items-center gap-2 sm:gap-3 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 sm:p-2.5 sm:pr-5 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]">
         <button
           onClick={onClose}
           className="p-2.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-400 rounded-xl transition-all border border-cyan-500/40 hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-2 group"
@@ -1764,7 +1840,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
                 Z = 1 to 118
               </span>
             </h1>
-            <p className="text-[11px] text-slate-400">Interactive 3D Subatomic Physics & Molecular Interactions</p>
+            <p className="text-[11px] text-slate-400 hidden sm:block">Interactive 3D Subatomic Physics & Molecular Interactions</p>
           </div>
         </div>
       </div>
@@ -1828,7 +1904,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         {(selectedAtomIds.length > 0 || selectedCompoundIds.length > 0) && (
           <button
             onClick={handleCopySelected}
-            className="p-2 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 rounded-xl transition-all cursor-pointer"
+            className="pg-icon-btn p-2 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 rounded-xl transition-all cursor-pointer"
             title="Copy / Duplicate Selected Items Together"
           >
             <Copy className="w-4 h-4" />
@@ -1838,7 +1914,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         {(selectedAtomIds.length > 0 || selectedCompoundIds.length > 0) && (
           <button
             onClick={handleDeleteSelected}
-            className="p-2 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-xl transition-all cursor-pointer"
+            className="pg-icon-btn p-2 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-xl transition-all cursor-pointer"
             title="Delete Selected Items"
           >
             <Trash2 className="w-4 h-4" />
@@ -1847,16 +1923,33 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
         <button
           onClick={handleRecenterCamera}
-          className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-xl border border-white/10 transition-all cursor-pointer"
+          className="pg-icon-btn p-2 bg-white/10 hover:bg-white/20 text-white rounded-xl border border-white/10 transition-all cursor-pointer"
           title="Recenter & Auto-Fit Camera"
         >
           <Compass className="w-4 h-4" />
         </button>
       </div>
 
+      {showHint && (
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-20 lg:bottom-auto lg:top-1/2 lg:-translate-y-1/2 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 backdrop-blur-2xl p-4 shadow-2xl">
+          <div className="flex items-start justify-between gap-3">
+            <p className="text-sm font-bold text-white">How to use this playground</p>
+            <button type="button" aria-label="Dismiss hint" onClick={dismissHint} className="pg-icon-btn shrink-0 rounded-lg bg-white/10 border border-white/15 text-white">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-300">
+            <li><strong className="text-cyan-300">Drag</strong> with one finger to orbit. Tap an atom to select it.</li>
+            <li><strong className="text-cyan-300">Pinch</strong> with two fingers to zoom.</li>
+            <li>Tap <strong className="text-cyan-300">Controls</strong> (bottom right) for atoms, models and settings.</li>
+          </ul>
+          <button type="button" onClick={dismissHint} className="mt-3 w-full rounded-xl bg-cyan-500 px-4 py-3 text-sm font-bold text-slate-950">Got it</button>
+        </div>
+      )}
+
       {/* MAIN 3D VIEWPORT CANVAS */}
-      <div className="relative flex-1 h-full min-h-[480px] cursor-grab active:cursor-grabbing">
-        <div ref={mountRef} className="w-full h-full" />
+      <div className="pg-canvas-layer relative flex-1 h-full min-h-0 cursor-grab active:cursor-grabbing">
+        <div ref={mountRef} className="w-full h-full touch-none" />
 
         {/* Drag Marquee Box Selection Overlay */}
         {isMarqueeDragging && marqueeStart && marqueeCurrent && (
@@ -1979,7 +2072,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
           <button
             onClick={() => setIsPaused(!isPaused)}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 cursor-pointer"
           >
             {isPaused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5 text-amber-400" />}
             <span>{isPaused ? 'Resume' : 'Pause'}</span>
@@ -1988,7 +2081,31 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       </div>
 
       {/* RIGHT SIDEBAR: INTERACTIVE CONTROLS & QUANTUM METRICS */}
-      <div className="w-full lg:w-[440px] h-full bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl">
+      {/* Phone: bottom sheet that slides up with one tap. Desktop: static column. */}
+      {isCompact && (
+        <button
+          type="button"
+          aria-label={isPanelOpen ? 'Close controls panel' : 'Open controls panel'}
+          onClick={() => setIsPanelOpen((v) => !v)}
+          className="lg:hidden fixed bottom-3 right-3 z-50 flex items-center gap-2 px-4 py-3 rounded-full bg-cyan-500/90 text-slate-950 font-bold text-sm shadow-2xl border border-cyan-300/60"
+        >
+          <Sliders className="w-5 h-5" />
+          <span>{isPanelOpen ? 'Close' : 'Controls'}</span>
+        </button>
+      )}
+      <div
+        className={cn(
+          'atomic-sheet w-full lg:w-[440px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-5 lg:p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl',
+          isPanelOpen && 'atomic-sheet-open'
+        )}
+        aria-hidden={isCompact && !isPanelOpen}
+      >
+        <div className="lg:hidden flex items-center justify-between pb-2">
+          <span className="flex items-center gap-2 text-sm font-bold text-white"><Sliders className="w-5 h-5 text-cyan-400" /> Controls</span>
+          <button type="button" aria-label="Close controls panel" onClick={() => setIsPanelOpen(false)} className="pg-icon-btn rounded-xl bg-white/10 border border-white/15 text-white">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
         
         {/* ACTIVE SELECTION TABS FOR COMPOUNDS & ATOMS */}
         {(compounds.length > 0 || atoms.length > 1) && (
