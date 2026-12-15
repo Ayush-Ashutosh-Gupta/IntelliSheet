@@ -1428,14 +1428,23 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const beamLen = Math.min(380, width - 40) * U;
         const pxPerM = (beamLen / 2) / 2.6;
 
-        // Fulcrum Triangle
-        ctx.fillStyle = '#64748b';
+        // Fulcrum (shaded triangle with gradient + contact shadow)
+        const fulGrad = ctx.createLinearGradient(fulcrumX, fulcrumY, fulcrumX, fulcrumY + 50);
+        fulGrad.addColorStop(0, isLight2 ? '#94a3b8' : '#475569');
+        fulGrad.addColorStop(1, isLight2 ? '#475569' : '#1e293b');
+        ctx.fillStyle = fulGrad;
         ctx.beginPath();
         ctx.moveTo(fulcrumX, fulcrumY);
-        ctx.lineTo(fulcrumX - 25, fulcrumY + 50);
-        ctx.lineTo(fulcrumX + 25, fulcrumY + 50);
+        ctx.lineTo(fulcrumX - 25 * U, fulcrumY + 50 * U);
+        ctx.lineTo(fulcrumX + 25 * U, fulcrumY + 50 * U);
         ctx.closePath();
         ctx.fill();
+        // contact shadow under fulcrum
+        const fsh = ctx.createRadialGradient(fulcrumX, fulcrumY + 52 * U, 2, fulcrumX, fulcrumY + 52 * U, 30 * U);
+        fsh.addColorStop(0, isLight2 ? 'rgba(15,23,42,0.25)' : 'rgba(0,0,0,0.5)');
+        fsh.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = fsh;
+        ctx.beginPath(); ctx.ellipse(fulcrumX, fulcrumY + 52 * U, 32 * U, 6 * U, 0, 0, Math.PI * 2); ctx.fill();
 
         // Beam Calculation: Torque balance T_eff = F_e * d_e, T_load = m_l * g * d_l
         const loadTorque = levLoadMass * 9.81 * levLoadDist;
@@ -1447,21 +1456,31 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.translate(fulcrumX, fulcrumY);
         ctx.rotate(tiltAngle);
 
-        // Wooden Beam
-        ctx.fillStyle = '#b45309';
+        // Wooden Beam (gradient + inner highlight)
+        const beamGrad = ctx.createLinearGradient(0, -10 * U, 0, 10 * U);
+        beamGrad.addColorStop(0, '#d97706');
+        beamGrad.addColorStop(0.5, '#b45309');
+        beamGrad.addColorStop(1, '#7c2d12');
+        ctx.fillStyle = beamGrad;
         rr(-beamLen / 2, -10 * U, beamLen, 20 * U, 6 * U); ctx.fill();
-        ctx.strokeStyle = '#d97706';
-        ctx.lineWidth = 2;
-        rr(-beamLen / 2, -10 * U, beamLen, 20 * U, 6 * U); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+        ctx.lineWidth = 1.5;
+        rr(-beamLen / 2 + 1, -9 * U, beamLen - 2, 6 * U, 4 * U); ctx.stroke();
 
-        // Load Box (Left side)
+        // Load Box (Left side) shaded
         const loadPx = Math.max(-beamLen / 2 + 30 * U, Math.min(-10 * U, -levLoadDist * pxPerM));
-        ctx.fillStyle = '#ef4444';
+        const loadGrad = ctx.createLinearGradient(loadPx, -52 * U, loadPx, -10 * U);
+        loadGrad.addColorStop(0, '#f87171');
+        loadGrad.addColorStop(1, '#b91c1c');
+        ctx.fillStyle = loadGrad;
         rr(loadPx - 25 * U, -52 * U, 50 * U, 42 * U, 7 * U); ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold ${12 * U}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText(`${levLoadMass} kg`, loadPx, -28 * U);
+        // inner highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.25)';
+        rr(loadPx - 20 * U, -48 * U, 40 * U, 12 * U, 4 * U); ctx.fill();
 
         // Effort Force Arrow (Right side)
         const effortPx = Math.min(beamLen / 2 - 8 * U, levEffortDist * pxPerM);
@@ -2031,36 +2050,54 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const x2 = x1 + Math.sin(a2) * (penType === 'double' ? L2 : 0);
         const y2 = y1 + Math.cos(a2) * (penType === 'double' ? L2 : 0);
 
-        // Ceiling
-        ctx.fillStyle = '#334155';
+        // Ceiling (shaded)
+        const ceilGrad = ctx.createLinearGradient(0, oy - 14 * U, 0, oy);
+        ceilGrad.addColorStop(0, isLight2 ? '#64748b' : '#334155');
+        ceilGrad.addColorStop(1, isLight2 ? '#334155' : '#0f172a');
+        ctx.fillStyle = ceilGrad;
         rr(centerX - 130 * U, oy - 14 * U, 260 * U, 14 * U, 6 * U); ctx.fill();
 
-        // Rods
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 3;
+        // Rods (crisp gradient strokes)
+        const rodGrad = ctx.createLinearGradient(centerX, oy, x1, y1);
+        rodGrad.addColorStop(0, isLight2 ? '#64748b' : '#94a3b8');
+        rodGrad.addColorStop(1, isLight2 ? '#94a3b8' : '#cbd5e1');
+        ctx.strokeStyle = rodGrad;
+        ctx.lineWidth = 3 * U;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(centerX, oy);
         ctx.lineTo(x1, y1);
         if (penType === 'double') ctx.lineTo(x2, y2);
         ctx.stroke();
 
-        // Bobs
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(x1, y1, 13 + penMass1 * 2, 0, Math.PI * 2);
-        ctx.fill();
+        // Bobs (shaded spheres with inner highlight + contact shadow)
+        const r1 = (13 + penMass1 * 2) * U;
+        const bobGrad1 = ctx.createRadialGradient(x1 - r1*0.3, y1 - r1*0.3, r1*0.1, x1, y1, r1);
+        bobGrad1.addColorStop(0, '#7dd3fc');
+        bobGrad1.addColorStop(1, '#0369a1');
+        ctx.fillStyle = bobGrad1;
+        ctx.beginPath(); ctx.arc(x1, y1, r1, 0, Math.PI * 2); ctx.fill();
+        // contact shadow
+        const sh1 = ctx.createRadialGradient(x1, y1 + r1*1.1, 2, x1, y1 + r1*1.1, r1*1.6);
+        sh1.addColorStop(0, isLight2 ? 'rgba(15,23,42,0.2)' : 'rgba(0,0,0,0.45)');
+        sh1.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = sh1;
+        ctx.beginPath(); ctx.ellipse(x1, y1 + r1*1.1, r1*1.4, r1*0.35, 0, 0, Math.PI*2); ctx.fill();
         if (penType === 'double') {
-          ctx.fillStyle = '#a855f7';
-          ctx.beginPath();
-          ctx.arc(x2, y2, 11 + penMass2 * 2, 0, Math.PI * 2);
-          ctx.fill();
+          const r2 = (11 + penMass2 * 2) * U;
+          const bobGrad2 = ctx.createRadialGradient(x2 - r2*0.3, y2 - r2*0.3, r2*0.1, x2, y2, r2);
+          bobGrad2.addColorStop(0, '#d8b4fe');
+          bobGrad2.addColorStop(1, '#7e22ce');
+          ctx.fillStyle = bobGrad2;
+          ctx.beginPath(); ctx.arc(x2, y2, r2, 0, Math.PI * 2); ctx.fill();
         }
 
-        // Pivot
-        ctx.fillStyle = '#64748b';
-        ctx.beginPath();
-        ctx.arc(centerX, oy, 5, 0, Math.PI * 2);
-        ctx.fill();
+        // Pivot (shaded)
+        const pivGrad = ctx.createRadialGradient(centerX - 2, oy - 2, 1, centerX, oy, 6 * U);
+        pivGrad.addColorStop(0, '#94a3b8');
+        pivGrad.addColorStop(1, '#1e293b');
+        ctx.fillStyle = pivGrad;
+        ctx.beginPath(); ctx.arc(centerX, oy, 5 * U, 0, Math.PI * 2); ctx.fill();
 
         updateTelemetryState(t, 0.5 * penMass1 * Math.pow(w1 * Math.sin(a1) * penLength1, 2), penMass1 * 9.81 * (penLength1 - Math.cos(a1) * penLength1), new THREE.Vector3(x1, y1, 0), Math.abs(w1 * Math.sin(a1) * penLength1), 9.81, {
           custom1Name: 'Period T',
@@ -2414,13 +2451,19 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const boxX = centerX - boxW / 2;
         const boxY = centerY - boxH / 2;
 
-        // Container
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(boxX, boxY, boxW, boxH);
+        // Container (gradient glass box)
+        const boxGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
+        boxGrad.addColorStop(0, isLight2 ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)');
+        boxGrad.addColorStop(1, isLight2 ? 'rgba(226,232,240,0.4)' : 'rgba(30,41,59,0.5)');
+        ctx.fillStyle = boxGrad;
+        rr(boxX, boxY, boxW, boxH, 10 * U); ctx.fill();
+        ctx.strokeStyle = isLight2 ? 'rgba(91,113,134,0.5)' : 'rgba(148,163,184,0.4)';
+        ctx.lineWidth = 2.5;
+        rr(boxX, boxY, boxW, boxH, 10 * U); ctx.stroke();
 
         // Particles: deterministic seeded motion so they stay inside
         const speed = Math.sqrt(thermoTemp) * 0.9;
+        const pColor = thermoTemp > 450 ? '#ef4444' : thermoTemp > 280 ? '#38bdf8' : '#818cf8';
         for (let i = 0; i < Math.min(thermoCount, 140); i++) {
           const seedX = (i * 73) % boxW;
           const seedY = (i * 41) % boxH;
@@ -2430,10 +2473,16 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           const rawY = seedY + vy * t;
           const wrappedX = ((rawX % boxW) + boxW) % boxW;
           const wrappedY = ((rawY % boxH) + boxH) % boxH;
-          ctx.fillStyle = thermoTemp > 450 ? '#ef4444' : thermoTemp > 280 ? '#38bdf8' : '#818cf8';
-          ctx.beginPath();
-          ctx.arc(boxX + wrappedX, boxY + wrappedY, 2.6, 0, Math.PI * 2);
-          ctx.fill();
+          const px = boxX + wrappedX, py = boxY + wrappedY;
+          // cheap glow sprite
+          const g = ctx.createRadialGradient(px, py, 0, px, py, 6 * U);
+          g.addColorStop(0, pColor);
+          g.addColorStop(0.4, pColor.replace(')', ',0.5)').replace('rgb', 'rgba'));
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(px, py, 6 * U, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(px, py, 1.6 * U, 0, Math.PI * 2); ctx.fill();
         }
 
         updateTelemetryState(t, 1.5 * 1.380649e-23 * thermoTemp * thermoCount, 0, new THREE.Vector3(thermoTemp, thermoCount, thermoVolume), Math.sqrt((3 * 1.380649e-23 * thermoTemp) / 4.65e-26), 0, {

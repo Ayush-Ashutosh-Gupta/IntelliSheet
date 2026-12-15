@@ -1172,7 +1172,9 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         const eMat = new THREE.MeshStandardMaterial({
           color: atomId === 'atom1' ? 0x06b6d4 : 0xc084fc,
           emissive: atomId === 'atom1' ? 0x0891b2 : 0x9333ea,
-          emissiveIntensity: 0.95
+          emissiveIntensity: 1.1,
+          roughness: 0.2,
+          metalness: 0.3
         });
 
         shells.forEach((countInShell, shellIdx) => {
