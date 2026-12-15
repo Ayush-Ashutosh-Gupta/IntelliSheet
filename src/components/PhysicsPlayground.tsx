@@ -191,6 +191,63 @@ function pushTrail(tr: TrailLine, pts: THREE.Vector3[]) {
   tr.line.geometry.setDrawRange(0, n);
 }
 const clampRadius = (v: number) => Math.max(6, Math.min(220, v));
+const formatNum = (v: number, step: number) => {
+  const decimals = step.toString().split('.')[1]?.length || 0;
+  return Number(v.toFixed(decimals)).toString();
+};
+
+// ---- Reusable compact control primitives (elite glassmorphic, touch-friendly) ----
+const CSlider: React.FC<{ label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void }> = ({ label, value, min, max, step = 1, unit, onChange }) => (
+  <div className="py-1.5">
+    <label className="text-slate-300 font-semibold flex justify-between text-xs">
+      <span>{label}</span>
+      <span className="text-sky-400 font-mono tabular-nums">{formatNum(value, step)} {unit}</span>
+    </label>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full mt-1.5 accent-sky-500 h-2 touch-pan-y"
+    />
+  </div>
+);
+
+const CToggle: React.FC<{ label: string; value: boolean; onChange: (v: boolean) => void }> = ({ label, value, onChange }) => (
+  <button
+    type="button"
+    onClick={() => onChange(!value)}
+    className={cn(
+      'w-full py-2.5 rounded-xl font-bold border text-xs transition min-h-[40px]',
+      value ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-slate-950 text-slate-400 border-slate-800',
+    )}
+  >
+    {label}: {value ? 'On' : 'Off'}
+  </button>
+);
+
+const CSelect: React.FC<{ label: string; value: any; options: { v: any; l: string }[]; onChange: (v: any) => void }> = ({ label, value, options, onChange }) => (
+  <div>
+    <label className="text-slate-300 font-semibold text-xs block mb-1.5">{label}</label>
+    <div className="grid grid-cols-2 gap-2">
+      {options.map((o) => (
+        <button
+          type="button"
+          key={o.l}
+          onClick={() => onChange(o.v)}
+          className={cn(
+            'py-2.5 rounded-xl font-bold border text-xs transition min-h-[40px]',
+            value === o.v ? 'bg-sky-500 text-white border-sky-400' : 'bg-slate-950 text-slate-400 border-slate-800',
+          )}
+        >
+          {o.l}
+        </button>
+      ))}
+    </div>
+  </div>
+);
 
 export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, onSwitchPlayground, theme = 'dark' }) => {
   // Render loops skip their work while the tab is hidden.
@@ -204,6 +261,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
   const [sidebarTab, setSidebarTab] = useState<'simulations' | 'controls'>('simulations');
   // On small screens the sidebar becomes a drawer so the stage stays visible.
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isControlsOpen, setIsControlsOpen] = useState(false);
   const isCompact = useIsCompact();
   const [showHint, setShowHint] = useState<boolean>(() => {
     try { return !localStorage.getItem('intellisheet_physics_hint_seen'); } catch { return true; }
@@ -940,60 +998,200 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     }
   };
 
+  // Reset one mode's parameters back to their defaults.
+  const resetParams = (mode: PhysicsMode) => {
+    switch (mode) {
+      case 'lever': setLevEffortDist(2.5); setLevLoadDist(1.2); setLevLoadMass(50); setLevEffortForce(250); break;
+      case 'pulley': setPulCount(2); setPulLoadMass(40); break;
+      case 'inclined_plane': setIncAngle(30); setIncMass(10); setIncFriction(0.15); break;
+      case 'buoyancy': setBuoFluidDensity(1000); setBuoObjectDensity(650); setBuoObjectVolume(0.02); break;
+      case 'reflection_refraction': setRefAngle(45); setRefN1(1.0); setRefN2(1.5); break;
+      case 'shadow_eclipse': setShaSourceSize(25); setShaObstacleDist(140); setShaObstacleSize(40); break;
+      case 'magnet_iron': setMagStrength(5.0); setMagPoleDist(120); break;
+      case 'ballistics': setBalVelocity(50); setBalAngle(45); setBalAzimuth(0); setBalHeight(2); setBalMass(2.0); setBalGravity(9.81); setBalAirResist(true); setBalDragCoeff(0.47); setBalAirDensity(1.225); setBalRadius(0.15); break;
+      case 'pendulum': setPenType('double'); setPenLength1(3.0); setPenLength2(2.0); setPenMass1(2.5); setPenMass2(1.5); setPenAngle1(110); setPenAngle2(80); setPenDamping(0.03); break;
+      case 'orbital': setOrbG(10); setOrbCentralMass(3500); setOrbSatRadius(30); setOrbSatVelocity(34); setOrbSatMass(1); setOrbAddMoon(true); break;
+      case 'oscillator': setOscMass(2.0); setOscSpringK(20.0); setOscDampingC(0.2); setOscDrivingF(3.0); setOscDrivingFreq(3.16); setOscInitialX(3.0); break;
+      case 'collision': setColMass1(2.0); setColMass2(3.0); setColVel1(8.0); setColVel2(-4.0); setColRestitution(0.9); break;
+      case 'wave_string': setStrFreq(2.5); setStrAmplitude(35); setStrTension(60); setStrBoundary('fixed'); break;
+      case 'wave_optics': setOptWavelength(632.8); setOptSlitSeparation(0.25); setOptSlitWidth(0.05); setOptScreenDistance(1.5); break;
+      case 'fluid_dynamics': setFluDensity(1000); setFluInletVel(2.5); setFluRadiusIn(0.12); setFluRadiusOut(0.06); break;
+      case 'thermodynamics': setThermoTemp(320); setThermoCount(90); setThermoVolume(100); break;
+      case 'electrostatics': setCharges([{ id: '1', x: -100, y: 0, q: 5 }, { id: '2', x: 100, y: 0, q: -5 }]); break;
+      case 'circuits_rlc': setRlcResistance(15); setRlcInductance(0.2); setRlcCapacitance(100); setRlcVoltage(12); setRlcFrequency(35.5); break;
+      case 'doppler_effect': setDopSourceSpeed(180); setDopFrequency(440); break;
+      case 'capacitor_rc': setRcVoltage(12); setRcResistance(10); setRcCapacitance(470); setRcState('charging'); break;
+      case 'photoelectric': setPeWavelength(250); setPeIntensity(80); setPeWorkFunction(2.3); setPeStoppingVoltage(2.6); break;
+      case 'lorentz': setLorCharge(1.0); setLorMass(0.5); setLorVx(8.0); setLorVy(4.0); setLorVz(2.0); setLorBx(0.0); setLorBy(1.8); setLorBz(0.0); setLorEy(0.0); break;
+      case 'black_hole': setBhMass(3.5); setBhBeamImpact(12.0); break;
+      case 'coriolis': setCorOmega(1.5); setCorSpeed(12.0); break;
+      case 'nuclear_decay': setNucHalfLife(4.0); setNucInitialN(100); break;
+      case 'heat_conduction': setHeaConductivity(205); setHeaTempLeft(373); setHeaTempRight(273); break;
+      case 'michelson': setMicWavelength(632.8); setMicMirrorDisplacement(1.2); break;
+      case 'quantum_well': setQntLevel(2); setQntWellWidth(1.0); break;
+      case 'cyclotron': setCycMagneticB(1.5); setCycVoltage(5.0); break;
+      case 'gyroscope': setGyroSpinRate(180); setGyroMass(1.5); break;
+      default: break;
+    }
+  };
+
+  // Persist last settings per mode in localStorage.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('intellisheet_physics_params');
+      if (raw) {
+        const o = JSON.parse(raw);
+        // apply known keys
+        if (o.levEffortDist !== undefined) setLevEffortDist(o.levEffortDist);
+        if (o.levLoadDist !== undefined) setLevLoadDist(o.levLoadDist);
+        if (o.levLoadMass !== undefined) setLevLoadMass(o.levLoadMass);
+        if (o.levEffortForce !== undefined) setLevEffortForce(o.levEffortForce);
+        if (o.pulCount !== undefined) setPulCount(o.pulCount);
+        if (o.pulLoadMass !== undefined) setPulLoadMass(o.pulLoadMass);
+        if (o.incAngle !== undefined) setIncAngle(o.incAngle);
+        if (o.incMass !== undefined) setIncMass(o.incMass);
+        if (o.incFriction !== undefined) setIncFriction(o.incFriction);
+        if (o.buoFluidDensity !== undefined) setBuoFluidDensity(o.buoFluidDensity);
+        if (o.buoObjectDensity !== undefined) setBuoObjectDensity(o.buoObjectDensity);
+        if (o.buoObjectVolume !== undefined) setBuoObjectVolume(o.buoObjectVolume);
+        if (o.refAngle !== undefined) setRefAngle(o.refAngle);
+        if (o.refN1 !== undefined) setRefN1(o.refN1);
+        if (o.refN2 !== undefined) setRefN2(o.refN2);
+        if (o.shaSourceSize !== undefined) setShaSourceSize(o.shaSourceSize);
+        if (o.shaObstacleDist !== undefined) setShaObstacleDist(o.shaObstacleDist);
+        if (o.shaObstacleSize !== undefined) setShaObstacleSize(o.shaObstacleSize);
+        if (o.magStrength !== undefined) setMagStrength(o.magStrength);
+        if (o.magPoleDist !== undefined) setMagPoleDist(o.magPoleDist);
+        if (o.balVelocity !== undefined) setBalVelocity(o.balVelocity);
+        if (o.balAngle !== undefined) setBalAngle(o.balAngle);
+        if (o.balAzimuth !== undefined) setBalAzimuth(o.balAzimuth);
+        if (o.balHeight !== undefined) setBalHeight(o.balHeight);
+        if (o.balMass !== undefined) setBalMass(o.balMass);
+        if (o.balGravity !== undefined) setBalGravity(o.balGravity);
+        if (o.balAirResist !== undefined) setBalAirResist(o.balAirResist);
+        if (o.balDragCoeff !== undefined) setBalDragCoeff(o.balDragCoeff);
+        if (o.balAirDensity !== undefined) setBalAirDensity(o.balAirDensity);
+        if (o.balRadius !== undefined) setBalRadius(o.balRadius);
+        if (o.penType !== undefined) setPenType(o.penType);
+        if (o.penLength1 !== undefined) setPenLength1(o.penLength1);
+        if (o.penLength2 !== undefined) setPenLength2(o.penLength2);
+        if (o.penMass1 !== undefined) setPenMass1(o.penMass1);
+        if (o.penMass2 !== undefined) setPenMass2(o.penMass2);
+        if (o.penAngle1 !== undefined) setPenAngle1(o.penAngle1);
+        if (o.penAngle2 !== undefined) setPenAngle2(o.penAngle2);
+        if (o.penDamping !== undefined) setPenDamping(o.penDamping);
+        if (o.orbG !== undefined) setOrbG(o.orbG);
+        if (o.orbCentralMass !== undefined) setOrbCentralMass(o.orbCentralMass);
+        if (o.orbSatRadius !== undefined) setOrbSatRadius(o.orbSatRadius);
+        if (o.orbSatVelocity !== undefined) setOrbSatVelocity(o.orbSatVelocity);
+        if (o.orbSatMass !== undefined) setOrbSatMass(o.orbSatMass);
+        if (o.orbAddMoon !== undefined) setOrbAddMoon(o.orbAddMoon);
+        if (o.oscMass !== undefined) setOscMass(o.oscMass);
+        if (o.oscSpringK !== undefined) setOscSpringK(o.oscSpringK);
+        if (o.oscDampingC !== undefined) setOscDampingC(o.oscDampingC);
+        if (o.oscDrivingF !== undefined) setOscDrivingF(o.oscDrivingF);
+        if (o.oscDrivingFreq !== undefined) setOscDrivingFreq(o.oscDrivingFreq);
+        if (o.oscInitialX !== undefined) setOscInitialX(o.oscInitialX);
+        if (o.colMass1 !== undefined) setColMass1(o.colMass1);
+        if (o.colMass2 !== undefined) setColMass2(o.colMass2);
+        if (o.colVel1 !== undefined) setColVel1(o.colVel1);
+        if (o.colVel2 !== undefined) setColVel2(o.colVel2);
+        if (o.colRestitution !== undefined) setColRestitution(o.colRestitution);
+        if (o.strFreq !== undefined) setStrFreq(o.strFreq);
+        if (o.strAmplitude !== undefined) setStrAmplitude(o.strAmplitude);
+        if (o.strTension !== undefined) setStrTension(o.strTension);
+        if (o.strBoundary !== undefined) setStrBoundary(o.strBoundary);
+        if (o.optWavelength !== undefined) setOptWavelength(o.optWavelength);
+        if (o.optSlitSeparation !== undefined) setOptSlitSeparation(o.optSlitSeparation);
+        if (o.optSlitWidth !== undefined) setOptSlitWidth(o.optSlitWidth);
+        if (o.optScreenDistance !== undefined) setOptScreenDistance(o.optScreenDistance);
+        if (o.fluDensity !== undefined) setFluDensity(o.fluDensity);
+        if (o.fluInletVel !== undefined) setFluInletVel(o.fluInletVel);
+        if (o.fluRadiusIn !== undefined) setFluRadiusIn(o.fluRadiusIn);
+        if (o.fluRadiusOut !== undefined) setFluRadiusOut(o.fluRadiusOut);
+        if (o.thermoTemp !== undefined) setThermoTemp(o.thermoTemp);
+        if (o.thermoCount !== undefined) setThermoCount(o.thermoCount);
+        if (o.thermoVolume !== undefined) setThermoVolume(o.thermoVolume);
+        if (o.dopSourceSpeed !== undefined) setDopSourceSpeed(o.dopSourceSpeed);
+        if (o.dopFrequency !== undefined) setDopFrequency(o.dopFrequency);
+        if (o.rcVoltage !== undefined) setRcVoltage(o.rcVoltage);
+        if (o.rcResistance !== undefined) setRcResistance(o.rcResistance);
+        if (o.rcCapacitance !== undefined) setRcCapacitance(o.rcCapacitance);
+        if (o.rcState !== undefined) setRcState(o.rcState);
+        if (o.peWavelength !== undefined) setPeWavelength(o.peWavelength);
+        if (o.peIntensity !== undefined) setPeIntensity(o.peIntensity);
+        if (o.peWorkFunction !== undefined) setPeWorkFunction(o.peWorkFunction);
+        if (o.peStoppingVoltage !== undefined) setPeStoppingVoltage(o.peStoppingVoltage);
+        if (o.lorCharge !== undefined) setLorCharge(o.lorCharge);
+        if (o.lorMass !== undefined) setLorMass(o.lorMass);
+        if (o.lorVx !== undefined) setLorVx(o.lorVx);
+        if (o.lorVy !== undefined) setLorVy(o.lorVy);
+        if (o.lorVz !== undefined) setLorVz(o.lorVz);
+        if (o.lorBx !== undefined) setLorBx(o.lorBx);
+        if (o.lorBy !== undefined) setLorBy(o.lorBy);
+        if (o.lorBz !== undefined) setLorBz(o.lorBz);
+        if (o.lorEy !== undefined) setLorEy(o.lorEy);
+        if (o.bhMass !== undefined) setBhMass(o.bhMass);
+        if (o.bhBeamImpact !== undefined) setBhBeamImpact(o.bhBeamImpact);
+        if (o.corOmega !== undefined) setCorOmega(o.corOmega);
+        if (o.corSpeed !== undefined) setCorSpeed(o.corSpeed);
+        if (o.nucHalfLife !== undefined) setNucHalfLife(o.nucHalfLife);
+        if (o.nucInitialN !== undefined) setNucInitialN(o.nucInitialN);
+        if (o.heaConductivity !== undefined) setHeaConductivity(o.heaConductivity);
+        if (o.heaTempLeft !== undefined) setHeaTempLeft(o.heaTempLeft);
+        if (o.heaTempRight !== undefined) setHeaTempRight(o.heaTempRight);
+        if (o.micWavelength !== undefined) setMicWavelength(o.micWavelength);
+        if (o.micMirrorDisplacement !== undefined) setMicMirrorDisplacement(o.micMirrorDisplacement);
+        if (o.qntLevel !== undefined) setQntLevel(o.qntLevel);
+        if (o.qntWellWidth !== undefined) setQntWellWidth(o.qntWellWidth);
+        if (o.cycMagneticB !== undefined) setCycMagneticB(o.cycMagneticB);
+        if (o.cycVoltage !== undefined) setCycVoltage(o.cycVoltage);
+        if (o.gyroSpinRate !== undefined) setGyroSpinRate(o.gyroSpinRate);
+        if (o.gyroMass !== undefined) setGyroMass(o.gyroMass);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  // Save settings whenever they change.
+  useEffect(() => {
+    try {
+      const o = {
+        levEffortDist, levLoadDist, levLoadMass, levEffortForce,
+        pulCount, pulLoadMass,
+        incAngle, incMass, incFriction,
+        buoFluidDensity, buoObjectDensity, buoObjectVolume,
+        refAngle, refN1, refN2,
+        shaSourceSize, shaObstacleDist, shaObstacleSize,
+        magStrength, magPoleDist,
+        balVelocity, balAngle, balAzimuth, balHeight, balMass, balGravity, balAirResist, balDragCoeff, balAirDensity, balRadius,
+        penType, penLength1, penLength2, penMass1, penMass2, penAngle1, penAngle2, penDamping,
+        orbG, orbCentralMass, orbSatRadius, orbSatVelocity, orbSatMass, orbAddMoon,
+        oscMass, oscSpringK, oscDampingC, oscDrivingF, oscDrivingFreq, oscInitialX,
+        colMass1, colMass2, colVel1, colVel2, colRestitution,
+        strFreq, strAmplitude, strTension, strBoundary,
+        optWavelength, optSlitSeparation, optSlitWidth, optScreenDistance,
+        fluDensity, fluInletVel, fluRadiusIn, fluRadiusOut,
+        thermoTemp, thermoCount, thermoVolume,
+        dopSourceSpeed, dopFrequency,
+        rcVoltage, rcResistance, rcCapacitance, rcState,
+        peWavelength, peIntensity, peWorkFunction, peStoppingVoltage,
+        lorCharge, lorMass, lorVx, lorVy, lorVz, lorBx, lorBy, lorBz, lorEy,
+        bhMass, bhBeamImpact,
+        corOmega, corSpeed,
+        nucHalfLife, nucInitialN,
+        heaConductivity, heaTempLeft, heaTempRight,
+        micWavelength, micMirrorDisplacement,
+        qntLevel, qntWellWidth,
+        cycMagneticB, cycVoltage,
+        gyroSpinRate, gyroMass
+      };
+      localStorage.setItem('intellisheet_physics_params', JSON.stringify(o));
+    } catch { /* private mode */ }
+  });
+
   useEffect(() => {
     resetSimulation();
-  }, [
-    activeMode,
-    balVelocity,
-    balAngle,
-    balAzimuth,
-    balHeight,
-    balGravity,
-    balAirResist,
-    penType,
-    penLength1,
-    penLength2,
-    penMass1,
-    penMass2,
-    penAngle1,
-    penAngle2,
-    penDamping,
-    orbCentralMass,
-    orbSatRadius,
-    orbSatVelocity,
-    orbAddMoon,
-    oscMass,
-    oscSpringK,
-    oscDampingC,
-    oscDrivingF,
-    oscDrivingFreq,
-    oscInitialX,
-    lorCharge,
-    lorMass,
-    lorVx,
-    lorVy,
-    lorVz,
-    lorBx,
-    lorBy,
-    lorBz,
-    colMass1,
-    colMass2,
-    colVel1,
-    colVel2,
-    colRestitution,
-    balViewMode,
-    thermoCount,
-    thermoTemp,
-    thermoVolume,
-    nucHalfLife,
-    nucInitialN,
-    rcVoltage,
-    rcResistance,
-    rcCapacitance,
-    rcState,
-    gyroSpinRate,
-    gyroMass
-  ]);
+  }, [activeMode, balViewMode]);
 
   // Telemetry text updates at most about 11 times a second. Sending a new
   // object every frame re-renders the whole page 60 times a second and
@@ -3573,6 +3771,186 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     return matchesGrade && matchesCategory && matchesSearch;
   });
 
+  const renderControls = () => (
+    <div className="space-y-4">
+      {activeMode === 'lever' && (<>
+        <CSlider label="Effort distance" value={levEffortDist} min={0.5} max={4.0} step={0.1} unit="m" onChange={setLevEffortDist} />
+        <CSlider label="Load distance" value={levLoadDist} min={0.5} max={3.0} step={0.1} unit="m" onChange={setLevLoadDist} />
+        <CSlider label="Load mass" value={levLoadMass} min={10} max={200} step={5} unit="kg" onChange={setLevLoadMass} />
+        <CSlider label="Effort force" value={levEffortForce} min={50} max={500} step={10} unit="N" onChange={setLevEffortForce} />
+      </>)}
+      {activeMode === 'pulley' && (<>
+        <CSelect label="Pulley count" value={pulCount} options={[{v:1,l:'1'},{v:2,l:'2'},{v:3,l:'3'},{v:4,l:'4'}]} onChange={setPulCount} />
+        <CSlider label="Load mass" value={pulLoadMass} min={5} max={100} step={1} unit="kg" onChange={setPulLoadMass} />
+      </>)}
+      {activeMode === 'inclined_plane' && (<>
+        <CSlider label="Incline angle" value={incAngle} min={0} max={80} step={1} unit="deg" onChange={setIncAngle} />
+        <CSlider label="Mass" value={incMass} min={1} max={50} step={1} unit="kg" onChange={setIncMass} />
+        <CSlider label="Friction coefficient" value={incFriction} min={0} max={1} step={0.01} unit="μ" onChange={setIncFriction} />
+      </>)}
+      {activeMode === 'buoyancy' && (<>
+        <CSlider label="Fluid density" value={buoFluidDensity} min={500} max={14000} step={50} unit="kg/m³" onChange={setBuoFluidDensity} />
+        <CSlider label="Object density" value={buoObjectDensity} min={100} max={8000} step={10} unit="kg/m³" onChange={setBuoObjectDensity} />
+        <CSlider label="Object volume" value={buoObjectVolume} min={0.001} max={0.1} step={0.001} unit="m³" onChange={setBuoObjectVolume} />
+      </>)}
+      {activeMode === 'reflection_refraction' && (<>
+        <CSlider label="Incidence angle" value={refAngle} min={0} max={89} step={1} unit="deg" onChange={setRefAngle} />
+        <CSlider label="Medium 1 index n1" value={refN1} min={1.0} max={2.5} step={0.01} unit="" onChange={setRefN1} />
+        <CSlider label="Medium 2 index n2" value={refN2} min={1.0} max={2.5} step={0.01} unit="" onChange={setRefN2} />
+      </>)}
+      {activeMode === 'shadow_eclipse' && (<>
+        <CSlider label="Source size" value={shaSourceSize} min={5} max={60} step={1} unit="px" onChange={setShaSourceSize} />
+        <CSlider label="Obstacle distance" value={shaObstacleDist} min={40} max={300} step={1} unit="px" onChange={setShaObstacleDist} />
+        <CSlider label="Obstacle size" value={shaObstacleSize} min={10} max={80} step={1} unit="px" onChange={setShaObstacleSize} />
+      </>)}
+      {activeMode === 'magnet_iron' && (<>
+        <CSlider label="Magnet strength" value={magStrength} min={1} max={10} step={0.1} unit="" onChange={setMagStrength} />
+        <CSlider label="Pole separation" value={magPoleDist} min={40} max={200} step={1} unit="px" onChange={setMagPoleDist} />
+      </>)}
+      {activeMode === 'ballistics' && (<>
+        <button onClick={resetSimulation} className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-bold flex items-center justify-center space-x-2 shadow-lg shadow-sky-500/25 transition active:scale-95 min-h-[40px]">
+          <Flame className="w-4 h-4" /><span>Fire Cannon / Launch</span>
+        </button>
+        <CSlider label="Launch velocity" value={balVelocity} min={5} max={150} step={1} unit="m/s" onChange={setBalVelocity} />
+        <CSlider label="Elevation angle" value={balAngle} min={0} max={90} step={1} unit="deg" onChange={setBalAngle} />
+        <CSlider label="Azimuth angle" value={balAzimuth} min={-90} max={90} step={1} unit="deg" onChange={setBalAzimuth} />
+        <CSlider label="Launch height" value={balHeight} min={0} max={50} step={0.5} unit="m" onChange={setBalHeight} />
+        <CSlider label="Mass" value={balMass} min={0.1} max={10} step={0.1} unit="kg" onChange={setBalMass} />
+        <CSlider label="Gravity" value={balGravity} min={1} max={25} step={0.1} unit="m/s²" onChange={setBalGravity} />
+        <CToggle label="Air resistance" value={balAirResist} onChange={setBalAirResist} />
+        <CSlider label="Drag coefficient" value={balDragCoeff} min={0.1} max={1.2} step={0.01} unit="" onChange={setBalDragCoeff} />
+        <CSlider label="Air density" value={balAirDensity} min={0.1} max={2.0} step={0.01} unit="kg/m³" onChange={setBalAirDensity} />
+        <CSlider label="Projectile radius" value={balRadius} min={0.05} max={1.0} step={0.01} unit="m" onChange={setBalRadius} />
+      </>)}
+      {activeMode === 'pendulum' && (<>
+        <CSelect label="Pendulum type" value={penType} options={[{v:'simple',l:'Simple'},{v:'damped',l:'Damped'},{v:'double',l:'Double'}]} onChange={setPenType} />
+        <CSlider label="Length 1" value={penLength1} min={0.5} max={6} step={0.1} unit="m" onChange={setPenLength1} />
+        <CSlider label="Length 2" value={penLength2} min={0.5} max={6} step={0.1} unit="m" onChange={setPenLength2} />
+        <CSlider label="Mass 1" value={penMass1} min={0.5} max={5} step={0.1} unit="kg" onChange={setPenMass1} />
+        <CSlider label="Mass 2" value={penMass2} min={0.5} max={5} step={0.1} unit="kg" onChange={setPenMass2} />
+        <CSlider label="Initial angle 1" value={penAngle1} min={-180} max={180} step={1} unit="deg" onChange={setPenAngle1} />
+        <CSlider label="Initial angle 2" value={penAngle2} min={-180} max={180} step={1} unit="deg" onChange={setPenAngle2} />
+        <CSlider label="Damping" value={penDamping} min={0} max={0.5} step={0.01} unit="" onChange={setPenDamping} />
+      </>)}
+      {activeMode === 'orbital' && (<>
+        <CSlider label="Gravitational constant G" value={orbG} min={1} max={50} step={1} unit="" onChange={setOrbG} />
+        <CSlider label="Central mass" value={orbCentralMass} min={100} max={10000} step={50} unit="kg" onChange={setOrbCentralMass} />
+        <CSlider label="Orbit radius" value={orbSatRadius} min={5} max={80} step={1} unit="m" onChange={setOrbSatRadius} />
+        <CSlider label="Satellite velocity" value={orbSatVelocity} min={1} max={80} step={1} unit="m/s" onChange={setOrbSatVelocity} />
+        <CSlider label="Satellite mass" value={orbSatMass} min={0.1} max={10} step={0.1} unit="kg" onChange={setOrbSatMass} />
+        <CToggle label="Add moon" value={orbAddMoon} onChange={setOrbAddMoon} />
+      </>)}
+      {activeMode === 'oscillator' && (<>
+        <CSlider label="Mass" value={oscMass} min={0.5} max={10} step={0.1} unit="kg" onChange={setOscMass} />
+        <CSlider label="Spring constant k" value={oscSpringK} min={1} max={60} step={0.5} unit="N/m" onChange={setOscSpringK} />
+        <CSlider label="Damping c" value={oscDampingC} min={0} max={5} step={0.1} unit="N·s/m" onChange={setOscDampingC} />
+        <CSlider label="Driving force" value={oscDrivingF} min={0} max={10} step={0.1} unit="N" onChange={setOscDrivingF} />
+        <CSlider label="Driving frequency" value={oscDrivingFreq} min={0.1} max={10} step={0.01} unit="rad/s" onChange={setOscDrivingFreq} />
+        <CSlider label="Initial displacement" value={oscInitialX} min={-8} max={8} step={0.1} unit="m" onChange={setOscInitialX} />
+      </>)}
+      {activeMode === 'collision' && (<>
+        <CSlider label="Mass 1" value={colMass1} min={0.5} max={10} step={0.1} unit="kg" onChange={setColMass1} />
+        <CSlider label="Mass 2" value={colMass2} min={0.5} max={10} step={0.1} unit="kg" onChange={setColMass2} />
+        <CSlider label="Velocity 1" value={colVel1} min={-20} max={20} step={0.5} unit="m/s" onChange={setColVel1} />
+        <CSlider label="Velocity 2" value={colVel2} min={-20} max={20} step={0.5} unit="m/s" onChange={setColVel2} />
+        <CSlider label="Restitution e" value={colRestitution} min={0} max={1} step={0.01} unit="" onChange={setColRestitution} />
+      </>)}
+      {activeMode === 'wave_string' && (<>
+        <CSlider label="Frequency" value={strFreq} min={0.5} max={8} step={0.1} unit="Hz" onChange={setStrFreq} />
+        <CSlider label="Amplitude" value={strAmplitude} min={5} max={80} step={1} unit="px" onChange={setStrAmplitude} />
+        <CSlider label="Tension" value={strTension} min={10} max={200} step={1} unit="N" onChange={setStrTension} />
+        <CSelect label="Boundary" value={strBoundary} options={[{v:'fixed',l:'Fixed'},{v:'free',l:'Free'}]} onChange={setStrBoundary} />
+      </>)}
+      {activeMode === 'wave_optics' && (<>
+        <CSlider label="Wavelength" value={optWavelength} min={380} max={780} step={0.1} unit="nm" onChange={setOptWavelength} />
+        <CSlider label="Slit separation" value={optSlitSeparation} min={0.05} max={1.0} step={0.01} unit="mm" onChange={setOptSlitSeparation} />
+        <CSlider label="Slit width" value={optSlitWidth} min={0.01} max={0.5} step={0.01} unit="mm" onChange={setOptSlitWidth} />
+        <CSlider label="Screen distance" value={optScreenDistance} min={0.5} max={5} step={0.1} unit="m" onChange={setOptScreenDistance} />
+      </>)}
+      {activeMode === 'fluid_dynamics' && (<>
+        <CSlider label="Fluid density" value={fluDensity} min={500} max={2000} step={10} unit="kg/m³" onChange={setFluDensity} />
+        <CSlider label="Inlet velocity" value={fluInletVel} min={0.5} max={10} step={0.1} unit="m/s" onChange={setFluInletVel} />
+        <CSlider label="Inlet radius" value={fluRadiusIn} min={0.05} max={0.3} step={0.01} unit="m" onChange={setFluRadiusIn} />
+        <CSlider label="Outlet radius" value={fluRadiusOut} min={0.02} max={0.2} step={0.01} unit="m" onChange={setFluRadiusOut} />
+      </>)}
+      {activeMode === 'thermodynamics' && (<>
+        <CSlider label="Temperature" value={thermoTemp} min={100} max={800} step={5} unit="K" onChange={setThermoTemp} />
+        <CSlider label="Particle count" value={thermoCount} min={20} max={200} step={5} unit="" onChange={setThermoCount} />
+        <CSlider label="Volume" value={thermoVolume} min={30} max={150} step={1} unit="%" onChange={setThermoVolume} />
+      </>)}
+      {activeMode === 'electrostatics' && (
+        <p className="text-slate-400 text-xs">Drag charges on the canvas to move them. Reset restores two opposite charges.</p>
+      )}
+      {activeMode === 'circuits_rlc' && (<>
+        <CSlider label="Resistance" value={rlcResistance} min={1} max={100} step={1} unit="Ω" onChange={setRlcResistance} />
+        <CSlider label="Inductance" value={rlcInductance} min={0.01} max={1} step={0.01} unit="H" onChange={setRlcInductance} />
+        <CSlider label="Capacitance" value={rlcCapacitance} min={1} max={500} step={1} unit="μF" onChange={setRlcCapacitance} />
+        <CSlider label="Voltage" value={rlcVoltage} min={1} max={24} step={1} unit="V" onChange={setRlcVoltage} />
+        <CSlider label="AC frequency" value={rlcFrequency} min={5} max={150} step={0.5} unit="Hz" onChange={setRlcFrequency} />
+      </>)}
+      {activeMode === 'doppler_effect' && (<>
+        <CSlider label="Source speed" value={dopSourceSpeed} min={0} max={400} step={5} unit="m/s" onChange={setDopSourceSpeed} />
+        <CSlider label="Source frequency" value={dopFrequency} min={100} max={1000} step={10} unit="Hz" onChange={setDopFrequency} />
+      </>)}
+      {activeMode === 'capacitor_rc' && (<>
+        <CSlider label="Voltage" value={rcVoltage} min={1} max={24} step={1} unit="V" onChange={setRcVoltage} />
+        <CSlider label="Resistance" value={rcResistance} min={1} max={100} step={1} unit="kΩ" onChange={setRcResistance} />
+        <CSlider label="Capacitance" value={rcCapacitance} min={10} max={2000} step={10} unit="μF" onChange={setRcCapacitance} />
+        <CSelect label="State" value={rcState} options={[{v:'charging',l:'Charging'},{v:'discharging',l:'Discharging'}]} onChange={setRcState} />
+      </>)}
+      {activeMode === 'photoelectric' && (<>
+        <CSlider label="Wavelength" value={peWavelength} min={100} max={800} step={1} unit="nm" onChange={setPeWavelength} />
+        <CSlider label="Intensity" value={peIntensity} min={0} max={100} step={1} unit="%" onChange={setPeIntensity} />
+        <CSlider label="Work function" value={peWorkFunction} min={1} max={6} step={0.1} unit="eV" onChange={setPeWorkFunction} />
+        <CSlider label="Stopping voltage" value={peStoppingVoltage} min={0} max={10} step={0.1} unit="V" onChange={setPeStoppingVoltage} />
+      </>)}
+      {activeMode === 'lorentz' && (<>
+        <CSlider label="Charge" value={lorCharge} min={-5} max={5} step={0.1} unit="C" onChange={setLorCharge} />
+        <CSlider label="Mass" value={lorMass} min={0.1} max={5} step={0.1} unit="kg" onChange={setLorMass} />
+        <CSlider label="Velocity x" value={lorVx} min={-15} max={15} step={0.5} unit="m/s" onChange={setLorVx} />
+        <CSlider label="Velocity y" value={lorVy} min={-15} max={15} step={0.5} unit="m/s" onChange={setLorVy} />
+        <CSlider label="Velocity z" value={lorVz} min={-15} max={15} step={0.5} unit="m/s" onChange={setLorVz} />
+        <CSlider label="B field x" value={lorBx} min={-3} max={3} step={0.1} unit="T" onChange={setLorBx} />
+        <CSlider label="B field y" value={lorBy} min={-3} max={3} step={0.1} unit="T" onChange={setLorBy} />
+        <CSlider label="B field z" value={lorBz} min={-3} max={3} step={0.1} unit="T" onChange={setLorBz} />
+        <CSlider label="E field y" value={lorEy} min={-5} max={5} step={0.1} unit="V/m" onChange={setLorEy} />
+      </>)}
+      {activeMode === 'black_hole' && (<>
+        <CSlider label="Mass" value={bhMass} min={1} max={10} step={0.1} unit="M☉" onChange={setBhMass} />
+        <CSlider label="Beam impact param" value={bhBeamImpact} min={3} max={30} step={0.5} unit="m" onChange={setBhBeamImpact} />
+      </>)}
+      {activeMode === 'coriolis' && (<>
+        <CSlider label="Rotation rate Ω" value={corOmega} min={0.1} max={5} step={0.1} unit="rad/s" onChange={setCorOmega} />
+        <CSlider label="Launch speed" value={corSpeed} min={1} max={30} step={0.5} unit="m/s" onChange={setCorSpeed} />
+      </>)}
+      {activeMode === 'nuclear_decay' && (<>
+        <CSlider label="Half-life" value={nucHalfLife} min={0.5} max={20} step={0.5} unit="s" onChange={setNucHalfLife} />
+        <CSlider label="Initial nuclei" value={nucInitialN} min={10} max={300} step={5} unit="" onChange={setNucInitialN} />
+      </>)}
+      {activeMode === 'heat_conduction' && (<>
+        <CSlider label="Conductivity" value={heaConductivity} min={1} max={400} step={1} unit="W/mK" onChange={setHeaConductivity} />
+        <CSlider label="Left temp" value={heaTempLeft} min={250} max={500} step={1} unit="K" onChange={setHeaTempLeft} />
+        <CSlider label="Right temp" value={heaTempRight} min={200} max={400} step={1} unit="K" onChange={setHeaTempRight} />
+      </>)}
+      {activeMode === 'michelson' && (<>
+        <CSlider label="Wavelength" value={micWavelength} min={400} max={800} step={0.1} unit="nm" onChange={setMicWavelength} />
+        <CSlider label="Mirror displacement" value={micMirrorDisplacement} min={0} max={5} step={0.01} unit="μm" onChange={setMicMirrorDisplacement} />
+      </>)}
+      {activeMode === 'quantum_well' && (<>
+        <CSelect label="Energy level n" value={qntLevel} options={[{v:1,l:'n=1'},{v:2,l:'n=2'},{v:3,l:'n=3'},{v:4,l:'n=4'}]} onChange={setQntLevel} />
+        <CSlider label="Well width" value={qntWellWidth} min={0.5} max={3} step={0.1} unit="nm" onChange={setQntWellWidth} />
+      </>)}
+      {activeMode === 'cyclotron' && (<>
+        <CSlider label="Magnetic field B" value={cycMagneticB} min={0.5} max={3} step={0.1} unit="T" onChange={setCycMagneticB} />
+        <CSlider label="Accelerating voltage" value={cycVoltage} min={1} max={20} step={0.5} unit="kV" onChange={setCycVoltage} />
+      </>)}
+      {activeMode === 'gyroscope' && (<>
+        <CSlider label="Spin rate" value={gyroSpinRate} min={10} max={500} step={5} unit="rad/s" onChange={setGyroSpinRate} />
+        <CSlider label="Mass" value={gyroMass} min={0.5} max={5} step={0.1} unit="kg" onChange={setGyroMass} />
+      </>)}
+    </div>
+  );
+
   return (
     <div className="pg-root flex overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
       {/* LEFT SIDEBAR: SIMULATION PICKER & CONTROLS */}
@@ -3733,111 +4111,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
         {sidebarTab === 'controls' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-5 custom-scrollbar text-xs">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <span className="font-bold text-sky-400 uppercase tracking-wider text-[11px]">
-                {simulationsList.find((s) => s.id === activeMode)?.name}
-              </span>
-              <span className="block text-[10px] text-slate-400 leading-snug mt-0.5">
-                {simulationsList.find((s) => s.id === activeMode)?.desc}
-              </span>
-              <button onClick={resetSimulation} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1" title="Reset Simulation">
+              <div>
+                <span className="font-bold text-sky-400 uppercase tracking-wider text-[11px] block">
+                  {simulationsList.find((s) => s.id === activeMode)?.name}
+                </span>
+                <span className="block text-[10px] text-slate-400 leading-snug mt-0.5">
+                  {simulationsList.find((s) => s.id === activeMode)?.desc}
+                </span>
+              </div>
+              <button onClick={() => { resetParams(activeMode); resetSimulation(); }} className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1 min-h-[36px]" title="Reset to defaults">
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span className="text-[10px] font-bold hidden sm:inline">Reset</span>
+                <span className="text-[10px] font-bold">Reset</span>
               </button>
             </div>
-
-            {/* LEVER CONTROLS */}
-            {activeMode === 'lever' && (
-              <div className="space-y-4">
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Effort Distance d_effort</span>
-                    <span className="text-sky-400 font-mono">{levEffortDist} m</span>
-                  </label>
-                  <input type="range" min="0.5" max="4.0" step="0.1" value={levEffortDist} onChange={(e) => setLevEffortDist(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Load Distance d_load</span>
-                    <span className="text-sky-400 font-mono">{levLoadDist} m</span>
-                  </label>
-                  <input type="range" min="0.5" max="3.0" step="0.1" value={levLoadDist} onChange={(e) => setLevLoadDist(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Load Mass m</span>
-                    <span className="text-sky-400 font-mono">{levLoadMass} kg</span>
-                  </label>
-                  <input type="range" min="10" max="200" step="5" value={levLoadMass} onChange={(e) => setLevLoadMass(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-              </div>
-            )}
-
-            {/* BALLISTICS CONTROLS */}
-            {activeMode === 'ballistics' && (
-              <div className="space-y-4">
-                <button
-                  onClick={resetSimulation}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-bold flex items-center justify-center space-x-2 shadow-lg shadow-sky-500/25 hover:scale-102 transition active:scale-98"
-                >
-                  <Flame className="w-4 h-4" />
-                  <span>🔥 Fire Cannon / Launch</span>
-                </button>
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Launch Velocity v₀</span>
-                    <span className="text-sky-400 font-mono">{balVelocity} m/s</span>
-                  </label>
-                  <input type="range" min="5" max="150" value={balVelocity} onChange={(e) => setBalVelocity(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Elevation Angle θ</span>
-                    <span className="text-sky-400 font-mono">{balAngle}°</span>
-                  </label>
-                  <input type="range" min="0" max="90" value={balAngle} onChange={(e) => setBalAngle(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-              </div>
-            )}
-
-            {/* RLC CIRCUIT CONTROLS */}
-            {activeMode === 'circuits_rlc' && (
-              <div className="space-y-4">
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>AC Frequency f</span>
-                    <span className="text-sky-400 font-mono">{rlcFrequency} Hz</span>
-                  </label>
-                  <input type="range" min="5" max="150" step="0.5" value={rlcFrequency} onChange={(e) => setRlcFrequency(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-                <div>
-                  <label className="text-slate-300 font-semibold flex justify-between">
-                    <span>Resistance R</span>
-                    <span className="text-sky-400 font-mono">{rlcResistance} Ω</span>
-                  </label>
-                  <input type="range" min="1" max="100" value={rlcResistance} onChange={(e) => setRlcResistance(Number(e.target.value))} className="w-full mt-1.5 accent-sky-500" />
-                </div>
-              </div>
-            )}
-
-            {/* QUANTUM WELL CONTROLS */}
-            {activeMode === 'quantum_well' && (
-              <div className="space-y-4">
-                <div>
-                  <label className="text-slate-300 font-semibold block mb-2">Quantum Energy Level n</label>
-                  <div className="grid grid-cols-4 gap-2">
-                    {[1, 2, 3, 4].map((n) => (
-                      <button
-                        key={n}
-                        onClick={() => setQntLevel(n as any)}
-                        className={cn('py-2 rounded-xl font-bold border transition', qntLevel === n ? 'bg-sky-500 text-white border-sky-400' : 'bg-slate-950 text-slate-400 border-slate-800')}
-                      >
-                        n = {n}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+            {renderControls()}
           </div>
         )}
       </aside>
@@ -3854,6 +4141,15 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
           >
             <Layers className="w-4 h-4" />
             <span>{simulationsList.find((s) => s.id === activeMode)?.name || 'Simulations'}</span>
+          </button>
+          <button
+            onClick={() => setIsControlsOpen(true)}
+            className="glass lg:hidden flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-xl"
+            style={{ color: 'var(--ink)' }}
+            title="Open parameters"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>Params</span>
           </button>
           <div className="glass flex items-center space-x-3 px-4 py-2 rounded-2xl shadow-xl">
           {activeMode === 'ballistics' && (
@@ -3986,6 +4282,27 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Phone controls bottom sheet */}
+        {isControlsOpen && (
+          <div className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end">
+            <button aria-label="Close controls" onClick={() => setIsControlsOpen(false)} className="absolute inset-0 bg-slate-950/60" />
+            <div className="relative glass rounded-t-2xl p-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-bold text-sky-400 uppercase tracking-wider text-[11px]">
+                  {simulationsList.find((s) => s.id === activeMode)?.name} parameters
+                </span>
+                <button onClick={() => setIsControlsOpen(false)} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <button onClick={() => { resetParams(activeMode); resetSimulation(); }} className="mb-3 w-full p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center gap-1 min-h-[40px] text-xs font-bold">
+                <RotateCcw className="w-3.5 h-3.5" /> Reset to defaults
+              </button>
+              {renderControls()}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );
