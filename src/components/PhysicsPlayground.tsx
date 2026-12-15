@@ -488,7 +488,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 800);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(1);
     renderer.setSize(width, height);
     adaptive3dRef.current = null;
@@ -616,7 +616,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
 
     // --- Orbital objects ---
     const orbGroup = new THREE.Group();
-         const starMesh = new THREE.Mesh(new THREE.SphereGeometry(4, 4, 3), matStar);
+         const starMesh = new THREE.Mesh(new THREE.SphereGeometry(4, 4, 3), matAmber);
     orbGroup.add(starMesh);
          const haloMesh = new THREE.Mesh(new THREE.SphereGeometry(6.6, 12, 8), matHalo);
      haloMesh.visible = false;
@@ -631,7 +631,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
          const moonTrail = makeTrailLine(8, trailPurple);
     orbGroup.add(moonTrail.line);
     const ringPts: THREE.Vector3[] = [];
-    for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
+    for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a))); }
     const ringLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ringPts), trailFaint);
     ringLine.frustumCulled = false;
     orbGroup.add(ringLine);
@@ -1787,9 +1787,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const plotX = centerX - plotW / 2;
         const plotY = Math.max(topSafe + 8, centerY - plotH / 2 - 20);
 
-        ctx.strokeStyle = '#334155';
+        const plotGrad = ctx.createLinearGradient(plotX, plotY, plotX, plotY + plotH);
+        plotGrad.addColorStop(0, isLight2 ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)');
+        plotGrad.addColorStop(1, isLight2 ? 'rgba(226,232,240,0.4)' : 'rgba(30,41,59,0.5)');
+        ctx.fillStyle = plotGrad;
+        rr(plotX, plotY, plotW, plotH, 8); ctx.fill();
+        ctx.strokeStyle = isLight2 ? '#94a3b8' : '#475569';
         ctx.lineWidth = 2;
-        ctx.strokeRect(plotX, plotY, plotW, plotH);
+        rr(plotX, plotY, plotW, plotH, 8); ctx.stroke();
 
         ctx.strokeStyle = '#a855f7';
         ctx.lineWidth = 3;
@@ -2711,30 +2716,35 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const waveSpeedPx = 260;
         const emitPeriod = 0.55;
 
+        // Source (shaded)
+        const srcGrad = ctx.createRadialGradient(sourceX - 3, sourceY - 3, 2, sourceX, sourceY, 12);
+        srcGrad.addColorStop(0, '#fde047'); srcGrad.addColorStop(1, '#b45309');
+        ctx.fillStyle = srcGrad;
+        ctx.beginPath(); ctx.arc(sourceX, sourceY, 12, 0, Math.PI * 2); ctx.fill();
+        const srcGlow = ctx.createRadialGradient(sourceX, sourceY, 12, sourceX, sourceY, 24);
+        srcGlow.addColorStop(0, 'rgba(245,158,11,0.4)'); srcGlow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = srcGlow; ctx.beginPath(); ctx.arc(sourceX, sourceY, 24, 0, Math.PI * 2); ctx.fill();
+
+        // Observer (shaded)
+        const obsX = width - Math.max(40, 120 * U);
+        const obsGrad = ctx.createRadialGradient(obsX - 3, sourceY - 3, 2, obsX, sourceY, 10);
+        obsGrad.addColorStop(0, '#d8b4fe'); obsGrad.addColorStop(1, '#6b21a8');
+        ctx.fillStyle = obsGrad; ctx.beginPath(); ctx.arc(obsX, sourceY, 10, 0, Math.PI * 2); ctx.fill();
+
+        // wavefronts gradient
         for (let i = 0; i < 9; i++) {
-          const emitTime = t - i * emitPeriod;
+          const emitTime = t - i * 0.55;
           if (emitTime <= 0) continue;
           const emitX = 90 * U + ((sourceSpeedPx * emitTime) % travel);
           const radius = waveSpeedPx * (t - emitTime) * 0.55;
           if (radius > 900) continue;
+          const wgrad = ctx.createRadialGradient(emitX, sourceY, radius - 1, emitX, sourceY, radius + 1);
+          wgrad.addColorStop(0, `rgba(56,189,248,${Math.max(0.05, 0.6 - i * 0.06)})`);
+          wgrad.addColorStop(1, 'rgba(56,189,248,0)');
           ctx.strokeStyle = `rgba(56,189,248,${Math.max(0.05, 0.6 - i * 0.06)})`;
           ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(emitX, sourceY, radius, 0, Math.PI * 2);
-          ctx.stroke();
+          ctx.beginPath(); ctx.arc(emitX, sourceY, radius, 0, Math.PI * 2); ctx.stroke();
         }
-
-        // Source
-        ctx.fillStyle = '#f59e0b';
-        ctx.beginPath();
-        ctx.arc(sourceX, sourceY, 12, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Observer
-        ctx.fillStyle = '#a855f7';
-        ctx.beginPath();
-          ctx.arc(width - Math.max(40, 120 * U), sourceY, 10, 0, Math.PI * 2);
-        ctx.fill();
 
         const c = 340;
         const observed = dopFrequency * (c / Math.max(20, c - Math.min(dopSourceSpeed, 320)));
@@ -2766,11 +2776,15 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const topY = centerY - 110 * U;
         const botY = centerY + 110 * U;
 
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 2.5;
+        const loopGrad = ctx.createLinearGradient(leftX, topY, rightX, botY);
+        loopGrad.addColorStop(0, isLight2 ? '#94a3b8' : '#475569');
+        loopGrad.addColorStop(1, isLight2 ? '#64748b' : '#334155');
+        ctx.strokeStyle = loopGrad;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
         ctx.strokeRect(leftX, topY, rightX - leftX, botY - topY);
 
-        // Battery
+        // Battery (shaded)
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 3;
         ctx.beginPath();
@@ -2786,8 +2800,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.lineTo(leftX, botY);
         ctx.stroke();
 
-        // Capacitor plates
+        // Capacitor plates (shaded)
         const capX = rightX - 60;
+        const capGrad = ctx.createLinearGradient(capX, centerY - 30, capX + 18, centerY + 30);
+        capGrad.addColorStop(0, '#7dd3fc'); capGrad.addColorStop(1, '#0369a1');
+        ctx.strokeStyle = capGrad;
+        ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(capX, centerY - 30);
         ctx.lineTo(capX, centerY + 30);
@@ -2843,9 +2861,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const plateTop = centerY - 150;
         const plateH = 300;
 
-        // Metal plate
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(plateX, plateTop, 26, plateH);
+        // Metal plate (shaded)
+        const plateGrad = ctx.createLinearGradient(plateX, plateTop, plateX + 26, plateTop);
+        plateGrad.addColorStop(0, '#64748b'); plateGrad.addColorStop(1, '#1e293b');
+        ctx.fillStyle = plateGrad;
+        rr(plateX, plateTop, 26, plateH, 4); ctx.fill();
 
         // Photons
         const rayCount = Math.round(4 + peIntensity / 12);
@@ -2854,12 +2874,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           const progress = ((t * 0.45 + i / rayCount) % 1);
           const x = 140 + progress * (plateX - 140);
           const y = plateTop + offset;
-          ctx.strokeStyle = 'rgba(250,204,21,0.8)';
-          ctx.lineWidth = 2;
+          const photonGrad = ctx.createLinearGradient(x, y, x + 26, y);
+          photonGrad.addColorStop(0, 'rgba(250,204,21,0.9)');
+          photonGrad.addColorStop(1, 'rgba(250,204,21,0.3)');
+          ctx.strokeStyle = photonGrad;
+          ctx.lineWidth = 2.5;
+          ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(x + 26, y);
-          ctx.stroke();
+          ctx.moveTo(x, y); ctx.lineTo(x + 26, y); ctx.stroke();
         }
 
         // Ejected electrons
@@ -2868,10 +2890,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
             const progress = (t * 0.4 + i / 7) % 1;
             const x = plateX - progress * 240;
             const y = centerY + Math.sin(progress * Math.PI * 2 + i) * 40;
-            ctx.fillStyle = `rgba(56,189,248,${1 - progress})`;
-            ctx.beginPath();
-            ctx.arc(x, y, 5, 0, Math.PI * 2);
-            ctx.fill();
+            const eGrad = ctx.createRadialGradient(x, y, 0, x, y, 6);
+            eGrad.addColorStop(0, `rgba(56,189,248,${1 - progress})`);
+            eGrad.addColorStop(1, 'rgba(56,189,248,0)');
+            ctx.fillStyle = eGrad;
+            ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill();
           }
         }
 
@@ -2894,8 +2917,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const omega = (lorCharge * bMag) / Math.max(0.1, lorMass);
         const radius = Math.min(150, (lorVx / Math.max(0.1, omega)) * 8);
 
-        // Field region
-        ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+        // Field region (shaded gradient)
+        const fieldGrad = ctx.createLinearGradient(120 * U, 110, width - 120 * U, 110);
+        fieldGrad.addColorStop(0, 'rgba(148,163,184,0.1)');
+        fieldGrad.addColorStop(0.5, 'rgba(56,189,248,0.2)');
+        fieldGrad.addColorStop(1, 'rgba(148,163,184,0.1)');
+        ctx.strokeStyle = fieldGrad;
         ctx.lineWidth = 1;
         for (let x = 120 * U; x < width - 120 * U; x += 46) {
           ctx.beginPath();
@@ -2904,9 +2931,12 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           ctx.stroke();
         }
 
-        // Helix (projected)
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
+        // Helix (projected, gradient)
+        const helixGrad = ctx.createLinearGradient(130 * U, centerY, width - 130 * U, centerY);
+        helixGrad.addColorStop(0, '#38bdf8'); helixGrad.addColorStop(1, '#a855f7');
+        ctx.strokeStyle = helixGrad;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         for (let i = 0; i <= 320; i++) {
           const s = (i / 320) * 16;
@@ -2917,11 +2947,13 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         }
         ctx.stroke();
 
-        // Particle
+        // Particle (shaded)
         const sNow = (t * 2) % 16;
         const dotX = 130 * U + sNow * 32 * U + Math.cos(omega * sNow) * radius * 0.4;
         const dotY = centerY + Math.sin(omega * sNow) * radius;
-        ctx.fillStyle = '#a855f7';
+        const pGrad = ctx.createRadialGradient(dotX - 2, dotY - 2, 1, dotX, dotY, 8);
+        pGrad.addColorStop(0, '#d8b4fe'); pGrad.addColorStop(1, '#6b21a8');
+        ctx.fillStyle = pGrad;
         ctx.beginPath();
         ctx.arc(Math.max(40, Math.min(width - 40, dotX)), Math.max(80, Math.min(height - 90, dotY)), 8, 0, Math.PI * 2);
         ctx.fill();
@@ -2944,10 +2976,14 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const cx = centerX;
         const cy = centerY;
 
-        // Accretion disk
+        // Accretion disk (gradient)
         for (let i = 6; i >= 1; i--) {
-          ctx.strokeStyle = `rgba(245,158,11,${0.1 + i * 0.05})`;
-          ctx.lineWidth = 6;
+          const ag = ctx.createLinearGradient(cx - radius * (1.5 + i * 0.22), cy, cx + radius * (1.5 + i * 0.22), cy);
+          ag.addColorStop(0, `rgba(245,158,11,${0.05 + i * 0.03})`);
+          ag.addColorStop(0.5, `rgba(251,191,36,${0.15 + i * 0.05})`);
+          ag.addColorStop(1, `rgba(245,158,11,${0.05 + i * 0.03})`);
+          ctx.strokeStyle = ag;
+          ctx.lineWidth = 5;
           ctx.beginPath();
           ctx.ellipse(cx, cy, radius * (1.5 + i * 0.22), radius * (0.5 + i * 0.07), 0, 0, Math.PI * 2);
           ctx.stroke();
@@ -2965,14 +3001,20 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
           ctx.stroke();
         }
 
-        // Event horizon
-        ctx.fillStyle = '#000000';
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.fill();
+        // Event horizon (shaded)
+        const ehGrad = ctx.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, 2, cx, cy, radius);
+        ehGrad.addColorStop(0, '#1e293b'); ehGrad.addColorStop(1, '#000000');
+        ctx.fillStyle = ehGrad;
+        ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = 'rgba(168,85,247,0.9)';
         ctx.lineWidth = 3;
         ctx.stroke();
+        // ring highlight
+        const ringGrad = ctx.createRadialGradient(cx, cy, radius - 2, cx, cy, radius + 6);
+        ringGrad.addColorStop(0, 'rgba(168,85,247,0.6)');
+        ringGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.strokeStyle = ringGrad; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2); ctx.stroke();
 
         updateTelemetryState(0, 0, 0, new THREE.Vector3(bhMass, bhBeamImpact, 0), 0, 0, {
           custom1Name: 'Schwarzschild Radius',
@@ -2993,12 +3035,16 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         const cy = centerY;
         const t = simState.current.time || 0;
 
-        // Rotating disk
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.stroke();
+        // Rotating disk (gradient)
+        const diskGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+        diskGrad.addColorStop(0, isLight2 ? 'rgba(226,232,240,0.7)' : 'rgba(30,41,59,0.7)');
+        diskGrad.addColorStop(1, isLight2 ? 'rgba(148,163,184,0.3)' : 'rgba(15,23,42,0.3)');
+        ctx.fillStyle = diskGrad;
+        ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
+        const rimGrad = ctx.createLinearGradient(cx - radius, cy, cx + radius, cy);
+        rimGrad.addColorStop(0, '#475569'); rimGrad.addColorStop(1, '#94a3b8');
+        ctx.strokeStyle = rimGrad; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
 
         // Rotating spokes
         for (let i = 0; i < 8; i++) {
@@ -3020,14 +3066,17 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Deflected path, scaled so the end point stays inside the disk
+        // Deflected path
         const reach = Math.max(40, radius * 0.92);
         const rawX = corSpeed * 9 * travelTime;
         const rawY = 0.5 * Math.abs(corOmega) * corSpeed * 12 * travelTime * travelTime;
         const rawLen = Math.max(1, Math.hypot(rawX, rawY));
         const fit = rawLen > reach ? reach / rawLen : 1;
-        ctx.strokeStyle = '#38bdf8';
+        const defGrad = ctx.createLinearGradient(cx, cy, cx + radius, cy + radius);
+        defGrad.addColorStop(0, '#38bdf8'); defGrad.addColorStop(1, '#a855f7');
+        ctx.strokeStyle = defGrad;
         ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         for (let i = 0; i <= 80; i++) {
           const ss = (i / 80) * travelTime;
@@ -3038,11 +3087,15 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         }
         ctx.stroke();
 
-        // Projectile
+        // Projectile (shaded)
         const sNow = Math.min(t % travelTime, travelTime);
-        ctx.fillStyle = '#a855f7';
+        const projX = cx + corSpeed * 9 * sNow * fit;
+        const projY = cy - 0.5 * corOmega * corSpeed * 12 * sNow * sNow * fit;
+        const pGrad = ctx.createRadialGradient(projX - 2, projY - 2, 1, projX, projY, 8);
+        pGrad.addColorStop(0, '#d8b4fe'); pGrad.addColorStop(1, '#6b21a8');
+        ctx.fillStyle = pGrad;
         ctx.beginPath();
-        ctx.arc(cx + corSpeed * 9 * sNow * fit, cy - 0.5 * corOmega * corSpeed * 12 * sNow * sNow * fit, 8, 0, Math.PI * 2);
+        ctx.arc(projX, projY, 8, 0, Math.PI * 2);
         ctx.fill();
 
         const deflect = 0.5 * corOmega * corSpeed * travelTime * travelTime;
