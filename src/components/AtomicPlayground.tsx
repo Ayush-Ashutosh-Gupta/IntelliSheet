@@ -221,6 +221,7 @@ function createCompoundMesh(comp: CompoundState, isSelected: boolean) {
 
 interface AtomicPlaygroundProps {
   onClose: () => void;
+  onSwitchPlayground?: (target: 'atomic' | 'physics') => void;
   theme?: 'dark' | 'light';
 }
 
@@ -338,10 +339,11 @@ function createTextSpriteTexture(text: string, subtext: string, isSelected: bool
   return texture;
 }
 
-export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, theme = 'dark' }) => {
+export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onSwitchPlayground, theme = 'dark' }) => {
   // The render loop skips its work while the tab is hidden.
   const pageVisible = usePageVisible();
   const isCompact = useIsCompact();
+  const inViewRef = useRef(true);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const [showHint, setShowHint] = useState<boolean>(() => {
     try { return !localStorage.getItem('intellisheet_atomic_hint_seen'); } catch { return true; }
@@ -948,7 +950,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
       renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.5));
       mountRef.current.innerHTML = '';
       mountRef.current.appendChild(renderer.domElement);
       renderer.domElement.style.width = '100%';
@@ -1626,8 +1628,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     const animate = () => {
       animId = requestAnimationFrame(animate);
 
-      // Do no work at all while the tab is in the background.
-      if (!pageVisible.current) return;
+      // Do no work at all while the tab is in the background or off screen.
+      if (!pageVisible.current || !inViewRef.current) return;
 
       const now = performance.now();
       let dt = (now - lastTime) / 1000;
@@ -1772,7 +1774,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       const nh = mountRef.current.clientHeight;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.5));
       renderer.setSize(nw, nh);
       pinCanvasSize();
     };
@@ -1780,6 +1782,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     window.addEventListener('resize', handleResize);
     const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => handleResize()) : undefined;
     if (resizeObserver && mountRef.current) resizeObserver.observe(mountRef.current);
+    const intersectionObserver = typeof IntersectionObserver !== 'undefined' && mountRef.current
+      ? new IntersectionObserver((entries) => { inViewRef.current = entries.some((e) => e.isIntersecting); })
+      : undefined;
+    if (intersectionObserver && mountRef.current) intersectionObserver.observe(mountRef.current);
 
     return () => {
       cancelAnimationFrame(animId);
@@ -1791,6 +1797,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       dom.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', handleResize);
       if (typeof resizeObserver !== 'undefined') resizeObserver.disconnect();
+      if (typeof intersectionObserver !== 'undefined') intersectionObserver.disconnect();
       // No context release here: this cleanup also runs when only the scene
       // content changes. The unmount-only effect above drops the context.
     };
@@ -1866,6 +1873,15 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
       {/* TOP-RIGHT CONTROLS FOR MULTI-ATOM & PERIODIC TABLE SEARCH */}
       <div className="absolute top-20 left-4 right-4 sm:top-5 sm:right-6 sm:left-auto z-20 flex flex-wrap items-center gap-2.5 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 rounded-2xl shadow-2xl justify-start sm:justify-end">
+        {onSwitchPlayground && (
+          <button
+            type="button"
+            onClick={() => onSwitchPlayground('physics')}
+            className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition-all cursor-pointer"
+          >
+            Physics Lab
+          </button>
+        )}
         {/* Box Drag Select Toggle */}
         <button
           onClick={() => setIsBoxSelectMode(!isBoxSelectMode)}
@@ -2106,7 +2122,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           type="button"
           aria-label={isPanelOpen ? 'Close controls panel' : 'Open controls panel'}
           onClick={() => setIsPanelOpen((v) => !v)}
-          className="lg:hidden fixed bottom-3 right-3 z-50 flex items-center gap-2 px-4 py-3 rounded-full bg-cyan-500/90 text-slate-950 font-bold text-sm shadow-2xl border border-cyan-300/60"
+          className="lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] z-50 flex items-center gap-2 px-4 py-3 rounded-full bg-cyan-500/90 text-slate-950 font-bold text-sm shadow-2xl border border-cyan-300/60"
         >
           <Sliders className="w-5 h-5" />
           <span>{isPanelOpen ? 'Close' : 'Controls'}</span>
@@ -2114,7 +2130,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       )}
       <div
         className={cn(
-          'atomic-sheet w-full lg:w-[440px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-5 lg:p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl',
+          'atomic-sheet w-full lg:w-[440px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 p-5 lg:p-6 lg:pt-28 overflow-y-auto space-y-6 shrink-0 shadow-2xl pb-[env(safe-area-inset-bottom)]',
           isPanelOpen && 'atomic-sheet-open'
         )}
         aria-hidden={isCompact && !isPanelOpen}
