@@ -136,6 +136,14 @@ The app is phone-first. Drag, pinch and pan work without scroll traps. The contr
 
 The build output goes to `dist/`. The worker entry point is `worker-entry.js` and the manifest is `site-manifest.json`. Assets are served from `dist/` as a single-page app. Set the server environment variables in the hosting dashboard before deploying.
 
+### Netlify
+
+- Build command: `npm run build`
+- Publish directory: `dist`
+- Node version: `22`
+- Add the `LiteRouter_*`, `LITEROUTER_*`, and `UNOROUTER_*` variables in the Netlify dashboard.
+- The SPA fallback and `/api/ai` function redirect are in `netlify.toml`.
+
 ## Credits
 
 AAG Studios - AAG AI Maniac Builder
