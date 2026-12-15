@@ -920,8 +920,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       renderer = threeRef.current.renderer;
       scene = threeRef.current.scene;
       camera = threeRef.current.camera;
-      adaptive3d = threeRef.current.adaptive ?? null;
-      adaptive3d?.reset();
+      adaptive3d = null;
       scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
       // Remove and dispose the previous meshes; lights and grid stay.
       [...scene.children].forEach((child) => {
@@ -947,29 +946,28 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
       cameraRef.current = camera;
 
-      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
       renderer.setSize(width, height);
-      renderer.setPixelRatio(1);
-      adaptive3d = createAdaptivePixelRatio(renderer, () => ({
-        width: mountRef.current?.clientWidth ?? width,
-        height: mountRef.current?.clientHeight ?? height,
-      }));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       mountRef.current.innerHTML = '';
       mountRef.current.appendChild(renderer.domElement);
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.display = 'block';
 
-      // Lighting
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+      // Lighting: soft ambient + key/fill/rim for depth without heavy glow
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
       scene.add(ambientLight);
 
-      const dirLight1 = new THREE.DirectionalLight(0x06b6d4, 2.5);
+      const hemiLight = new THREE.HemisphereLight(0xcfe8ff, 0x0f172a, 0.45);
+      scene.add(hemiLight);
+
+      const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.1);
       dirLight1.position.set(20, 30, 20);
       scene.add(dirLight1);
 
-      const dirLight2 = new THREE.DirectionalLight(0xec4899, 1.8);
-      dirLight2.position.set(-20, -20, -20);
+      const dirLight2 = new THREE.DirectionalLight(0x94a3b8, 0.5);
+      dirLight2.position.set(-20, -10, -20);
       scene.add(dirLight2);
 
       // Grid Floor Helper for spatial awareness (merged to one draw call)
@@ -1009,7 +1007,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
           const ballRadius = 2.2;
           const ballGeo = new THREE.SphereGeometry(ballRadius, 16, 12);
           sharedGeos.ball ??= ballGeo;
-          const ballMat = new THREE.MeshBasicMaterial({ color: colorInfo.main });
+          const ballMat = new THREE.MeshStandardMaterial({ color: colorInfo.main, roughness: 0.35, metalness: 0.15, emissive: colorInfo.emissive, emissiveIntensity: 0.25 });
           const ballMesh = new THREE.Mesh(ballGeo, ballMat);
           ballMesh.userData = { atomId };
           nucleusGroup.add(ballMesh);
@@ -1323,6 +1321,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
             });
             const bondLine = new THREE.Line(bondLineGeo, bondLineMat);
             bondLine.name = `bondLine_${i}_${j}`;
+            bondLine.frustumCulled = false;
             bondLine.computeLineDistances();
             scene.add(bondLine);
 
@@ -1607,6 +1606,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
     let animId: number;
     let renderedOnce = false;
     let cameraDirty = true;
+    let lastTime = performance.now();
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
@@ -1614,15 +1614,21 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       // Do no work at all while the tab is in the background.
       if (!pageVisible.current) return;
 
+      const now = performance.now();
+      let dt = (now - lastTime) / 1000;
+      lastTime = now;
+      if (dt < 0) dt = 0;
+      if (dt > 0.05) dt = 0.05;
+
       if (!liveRef.current.isPaused) {
         // Rotate nuclei & orbit electrons
         sceneAtoms.forEach(aObj => {
-          aObj.nucleusGroup.rotation.y += 0.005 * liveRef.current.animSpeed;
-          aObj.nucleusGroup.rotation.x += 0.002 * liveRef.current.animSpeed;
+          aObj.nucleusGroup.rotation.y += 0.3 * dt * liveRef.current.animSpeed;
+          aObj.nucleusGroup.rotation.x += 0.12 * dt * liveRef.current.animSpeed;
 
           if (atoms.length === 1) {
             aObj.localElectrons.forEach(eObj => {
-              eObj.angle += eObj.speed * liveRef.current.animSpeed;
+              eObj.angle += eObj.speed * 60 * dt * liveRef.current.animSpeed;
               const pos = new THREE.Vector3(Math.cos(eObj.angle) * eObj.radius, 0, Math.sin(eObj.angle) * eObj.radius);
               pos.applyEuler(new THREE.Euler(eObj.tiltX, 0, eObj.tiltZ));
               eObj.mesh.position.copy(pos);
@@ -1680,7 +1686,6 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
                     attr.setXYZ(0, curP1.x, curP1.y, curP1.z);
                     attr.setXYZ(1, curP2.x, curP2.y, curP2.z);
                     attr.needsUpdate = true;
-                    bondLine.geometry.computeBoundingSphere();
                     if (!cached!.dists || Math.abs(cached!.dists[0]-curP1.x)>0.001 || Math.abs(cached!.dists[1]-curP1.y)>0.001 || Math.abs(cached!.dists[2]-curP1.z)>0.001 || Math.abs(cached!.dists[3]-curP2.x)>0.001 || Math.abs(cached!.dists[4]-curP2.y)>0.001 || Math.abs(cached!.dists[5]-curP2.z)>0.001) {
                       bondLine.computeLineDistances();
                       cached!.dists = [curP1.x,curP1.y,curP1.z,curP2.x,curP2.y,curP2.z];
@@ -1714,7 +1719,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
 
                   const fSpring = (curDist - targetR) * 0.2;
                   const netForceMag = fCoulomb - fSpring;
-                  const shiftStep = THREE.MathUtils.clamp(netForceMag * 0.03 * liveRef.current.animSpeed, -0.3, 0.3);
+                  const shiftStep = THREE.MathUtils.clamp(netForceMag * 0.03 * 60 * dt * liveRef.current.animSpeed, -0.3, 0.3);
 
                   if (Math.abs(shiftStep) > 0.001) {
                     g2.position.x += dx * shiftStep;
@@ -1734,7 +1739,6 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       if (mustRender) {
         renderedOnce = true;
         renderer.render(scene, camera);
-        adaptive3d?.feed(performance.now());
       }
     };
 
@@ -1753,7 +1757,8 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
       const nh = mountRef.current.clientHeight;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
-      if (adaptive3d) { adaptive3d.sync(); adaptive3d.reset(); } else { renderer.setSize(nw, nh); }
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      renderer.setSize(nw, nh);
       pinCanvasSize();
     };
 
@@ -1831,7 +1836,6 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, the
         <div className="flex items-center gap-2.5">
           <div className="relative">
             <Atom className="w-6 h-6 text-cyan-400 animate-spin" style={{ animationDuration: '10s' }} />
-            <div className="absolute inset-0 bg-cyan-400 blur-md opacity-40 animate-pulse" />
           </div>
           <div>
             <h1 className="text-sm font-extrabold tracking-tight text-white flex items-center gap-2">
