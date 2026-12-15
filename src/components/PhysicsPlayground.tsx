@@ -1359,6 +1359,66 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, t
         ctx.stroke();
       }
 
+      // -----------------------------------------------------------------------
+      // SCENE CHROME: title row + stat strip (premium look for every 2D scene)
+      // -----------------------------------------------------------------------
+      const MODE_META: Record<string, { name: string; desc: string }> = {
+        lever: { name: 'Archimedes Lever', desc: 'Torque balance and mechanical advantage' },
+        pulley: { name: 'Block & Tackle Pulley', desc: 'Reduce effort with multi-rope wheels' },
+        inclined_plane: { name: 'Inclined Plane Ramp', desc: 'Angle, friction and normal force' },
+        buoyancy: { name: 'Archimedes Buoyancy', desc: 'Float or sink by density' },
+        reflection_refraction: { name: "Snell's Refraction", desc: 'Light across glass and water' },
+        shadow_eclipse: { name: 'Shadow Umbra & Penumbra', desc: 'Eclipse shadow profiles' },
+        magnet_iron: { name: 'Bar Magnet Fields', desc: 'Dipole field and iron filings' },
+        ballistics: { name: 'Projectile Motion', desc: 'RK4 ballistics with air drag' },
+        pendulum: { name: 'Chaotic Pendulum', desc: 'Double pendulum chaos' },
+        orbital: { name: 'Keplerian Orbits', desc: 'Gravitational N-body orbits' },
+        oscillator: { name: 'Driven Resonance', desc: 'Mass-spring damper resonance' },
+        collision: { name: '1D Elastic Collisions', desc: 'Momentum and restitution' },
+        wave_string: { name: 'Transverse String Waves', desc: 'Standing wave harmonics' },
+        wave_optics: { name: "Young's Double Slit", desc: 'Interference fringes' },
+        fluid_dynamics: { name: 'Venturi Bernoulli Fluid', desc: 'Pipe constriction pressure drop' },
+        thermodynamics: { name: 'Ideal Gas Kinetic Law', desc: 'Maxwell-Boltzmann speeds' },
+        electrostatics: { name: 'Coulomb Charge Grid', desc: 'Electric field vectors' },
+        circuits_rlc: { name: 'RLC AC Circuit', desc: 'Resonance and impedance' },
+        doppler_effect: { name: 'Acoustic Doppler Shift', desc: 'Frequency shifts and Mach cone' },
+        capacitor_rc: { name: 'Capacitor RC Transient', desc: 'Charging and discharging' },
+        photoelectric: { name: 'Photoelectric Effect', desc: 'Photon energy and work function' },
+        lorentz: { name: 'Relativistic Lorentz Force', desc: 'Helical trajectories in E and B' },
+        black_hole: { name: 'Black Hole Lensing', desc: 'Photon deflection and accretion' },
+        coriolis: { name: 'Coriolis Force Frame', desc: 'Rotating frame deflection' },
+        nuclear_decay: { name: 'Radioactive Decay Chain', desc: 'Half-life and daughter atoms' },
+        heat_conduction: { name: '1D Fourier Heat Diffusion', desc: 'Transient heat equation' },
+        michelson: { name: 'Michelson Interferometer', desc: 'Sub-micron interference rings' },
+        quantum_well: { name: '1D Infinite Quantum Well', desc: 'Wavefunctions and probability' },
+        cyclotron: { name: 'Cyclotron Accelerator', desc: 'RF gap acceleration spiral' },
+        gyroscope: { name: 'Gyroscopic Precession', desc: 'Precession and angular momentum' }
+      };
+      const meta = MODE_META[activeMode] || { name: activeMode, desc: '' };
+      // Title row
+      ctx.fillStyle = isLight2 ? 'rgba(15,23,42,0.85)' : 'rgba(226,232,240,0.92)';
+      ctx.font = 'bold 15px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(meta.name, 14, 12);
+      ctx.fillStyle = isLight2 ? 'rgba(71,85,105,0.9)' : 'rgba(148,163,184,0.9)';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.fillText(meta.desc, 14, 30);
+      // Stat strip at bottom
+      const stripY = height - 34;
+      ctx.fillStyle = isLight2 ? 'rgba(255,255,255,0.7)' : 'rgba(15,23,42,0.7)';
+      rr(10, stripY, width - 20, 26, 10);
+      ctx.fill();
+      ctx.strokeStyle = isLight2 ? 'rgba(91,113,134,0.25)' : 'rgba(148,163,184,0.2)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = isLight2 ? 'rgba(15,23,42,0.85)' : 'rgba(226,232,240,0.9)';
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.textBaseline = 'middle';
+      const stripText = [telemetry.custom1Name && telemetry.custom1Val ? `${telemetry.custom1Name}: ${telemetry.custom1Val}` : '', telemetry.custom2Name && telemetry.custom2Val ? `${telemetry.custom2Name}: ${telemetry.custom2Val}` : '', telemetry.custom3Name && telemetry.custom3Val ? `${telemetry.custom3Name}: ${telemetry.custom3Val}` : ''].filter(Boolean).join('   ·   ');
+      ctx.fillText(stripText || 'Live simulation', 20, stripY + 13);
+      ctx.textBaseline = 'alphabetic';
+
       // =======================================================================
       // 1. LEVER & MECHANICAL ADVANTAGE
       // =======================================================================
