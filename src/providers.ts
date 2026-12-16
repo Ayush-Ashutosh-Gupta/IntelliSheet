@@ -17,6 +17,8 @@ export const AI_BUSY_MESSAGE = 'IntelliSheet-AI is busy right now. Try again in 
 
 const FIRST_BASE = 'https://api.' + ['apis','free','llm','.com','/v1'].join('');
 const FIRST_MODEL = 'free-ai';
+const SECOND_BASE = 'https://ai-gateway.' + ['kilo','.ai/api/v1'].join('');
+const SECOND_MODEL = 'kilo-auto/free';
 const LAST_URL = 'https://text.' + ['polli','nations','.ai/'].join('') + ['op','en','ai'].join('');
 const LAST_MODEL = ['op','en','ai'].join('');
 
@@ -219,26 +221,25 @@ export async function generateWithProviders(
 
   const errors: unknown[] = [];
 
-  // Step 1: browser direct, no key.
-  try {
-    const text = await callChatJson(`${FIRST_BASE}/chat/completions`, FIRST_MODEL, prompt, systemInstruction, 90000);
-    recordFair('works');
-    return { text };
-  } catch (e) { errors.push(e); }
+  // Chain config lives here, in this exact order. First answer wins.
+  //   1. APIsFreeLLM (browser, keyless)
+  //   2. Browser-direct keyless step
+  //   3. UnoRouter (server, pooled keys)
+  //   4. Pollinations (browser, keyless, slow)
+  const chain: { id: string; run: () => Promise<string>; timeoutMs: number }[] = [
+    { id: 'apisfreellm', run: () => callChatJson(`${FIRST_BASE}/chat/completions`, FIRST_MODEL, prompt, systemInstruction, 90000), timeoutMs: 90000 },
+    { id: 'browser2', run: () => callChatJson(`${SECOND_BASE}/chat/completions`, SECOND_MODEL, prompt, systemInstruction, 60000), timeoutMs: 60000 },
+    { id: 'server', run: () => callViaServer(prompt, systemInstruction), timeoutMs: 90000 },
+    { id: 'pollinations', run: () => callChatJson(LAST_URL, LAST_MODEL, prompt, systemInstruction, 60000), timeoutMs: 60000 },
+  ];
 
-  // Steps 2 and 3: our server with pooled keys.
-  try {
-    const text = await callViaServer(prompt, systemInstruction);
-    recordFair('works');
-    return { text };
-  } catch (e) { errors.push(e); }
-
-  // Step 4: browser direct, no key, slow — give it a full minute.
-  try {
-    const text = await callChatJson(LAST_URL, LAST_MODEL, prompt, systemInstruction, 60000);
-    recordFair('works');
-    return { text };
-  } catch (e) { errors.push(e); }
+  for (const step of chain) {
+    try {
+      const text = await step.run();
+      recordFair('works');
+      return { text };
+    } catch (e) { errors.push(e); }
+  }
 
   recordFair('busy');
   const err: any = new Error(AI_BUSY_MESSAGE);
