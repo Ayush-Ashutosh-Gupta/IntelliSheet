@@ -16,10 +16,6 @@ IntelliSheet is a web app built for students. It matches a syllabus to a level, 
 - **History** - saved notes, tests and material, grouped by topic.
 - **Settings** - AI settings, profile and theme (light and dark).
 
-## Preview
-
-The live app is at <https://intellisheet-yfvc2m.freebuff.site>. Open it in a browser to try the notes, tests and playgrounds.
-
 ## Tech stack
 
 | Layer | Tools |
