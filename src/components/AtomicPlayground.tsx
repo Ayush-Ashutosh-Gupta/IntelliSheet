@@ -964,17 +964,17 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       scene = new THREE.Scene();
       scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
 
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      scene.environmentIntensity = theme === 'dark' ? 0.7 : 0.55;
-      pmrem.dispose();
-
       // Camera initialization centered cleanly
       camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
       cameraRef.current = camera;
 
       renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
       renderer.setSize(width, height);
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = theme === 'dark' ? 0.7 : 0.55;
+      pmrem.dispose();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 1024 ? 1 : 1.25));
       mountRef.current.innerHTML = '';
       mountRef.current.appendChild(renderer.domElement);
