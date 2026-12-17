@@ -343,6 +343,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
   // The render loop skips its work while the tab is hidden.
   const pageVisible = usePageVisible();
   const isCompact = useIsCompact();
+  const [isBooting, setIsBooting] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setIsBooting(false), 280);
+    return () => window.clearTimeout(t);
+  }, []);
   const inViewRef = useRef(true);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const [showHint, setShowHint] = useState<boolean>(() => {
@@ -1840,6 +1845,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
 
   return (
     <div className="pg-root fixed inset-0 z-50 bg-[#030712] text-slate-100 flex flex-col lg:flex-row overflow-hidden font-sans select-none">
+      {isBooting && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/80">
+          <div className="pg-loading text-cyan-200 text-sm font-semibold">Loading playground</div>
+        </div>
+      )}
       
       {/* TOP-LEFT BRAND & APPS BAR */}
       <div className="absolute top-3 left-3 sm:top-5 sm:left-6 z-20 flex flex-wrap items-center gap-2 sm:gap-3 bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-2 sm:p-2.5 sm:pr-5 rounded-2xl shadow-2xl max-w-[calc(100%-1.5rem)]">
@@ -2587,7 +2597,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
             <div className="flex items-center gap-3">
               <button
                 onClick={() => handleSelectElement(Math.max(1, activeAtom.protons - 1))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 -
               </button>
@@ -2601,7 +2611,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
               />
               <button
                 onClick={() => handleSelectElement(Math.min(118, activeAtom.protons + 1))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 +
               </button>
@@ -2620,7 +2630,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setActiveAtom(prev => ({ ...prev, neutrons: Math.max(0, prev.neutrons - 1) }))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 -
               </button>
@@ -2634,7 +2644,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
               />
               <button
                 onClick={() => setActiveAtom(prev => ({ ...prev, neutrons: Math.min(180, prev.neutrons + 1) }))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 +
               </button>
@@ -2653,7 +2663,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setActiveAtom(prev => ({ ...prev, electrons: Math.max(0, prev.electrons - 1) }))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 -
               </button>
@@ -2667,7 +2677,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
               />
               <button
                 onClick={() => setActiveAtom(prev => ({ ...prev, electrons: Math.min(118, prev.electrons + 1) }))}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/10 flex items-center justify-center cursor-pointer active:scale-95 focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
               >
                 +
               </button>

@@ -222,10 +222,10 @@ export async function generateWithProviders(
   const errors: unknown[] = [];
 
   // Chain config lives here, in this exact order. First answer wins.
-  //   1. APIsFreeLLM (browser, keyless)
-  //   2. Browser-direct keyless step
-  //   3. UnoRouter (server, pooled keys)
-  //   4. Pollinations (browser, keyless, slow)
+  //   1. First browser-direct keyless step
+  //   2. Second browser-direct keyless step
+  //   3. Server step with pooled keys
+  //   4. Last browser-direct keyless step (slow)
   const chain: { id: string; run: () => Promise<string>; timeoutMs: number }[] = [
     { id: 'apisfreellm', run: () => callChatJson(`${FIRST_BASE}/chat/completions`, FIRST_MODEL, prompt, systemInstruction, 90000), timeoutMs: 90000 },
     { id: 'browser2', run: () => callChatJson(`${SECOND_BASE}/chat/completions`, SECOND_MODEL, prompt, systemInstruction, 60000), timeoutMs: 60000 },

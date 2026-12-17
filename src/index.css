@@ -1018,3 +1018,39 @@ body {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+
+/* ---------- Playground micro-interactions ---------- */
+.pg-root button {
+  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.pg-root button:active {
+  transform: scale(0.97);
+}
+.pg-root button:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+}
+.pg-root input[type='number'] {
+  min-height: 32px;
+}
+.pg-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.pg-loading::before {
+  content: '';
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid rgba(125, 211, 252, 0.25);
+  border-top-color: #22d3ee;
+  border-radius: 9999px;
+  animation: pg-spin 0.9s linear infinite;
+}
+@keyframes pg-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pg-root button { transition: none; }
+  .pg-loading::before { animation: none; }
+}

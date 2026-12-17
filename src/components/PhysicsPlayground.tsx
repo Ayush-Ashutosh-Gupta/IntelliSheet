@@ -197,23 +197,66 @@ const formatNum = (v: number, step: number) => {
 };
 
 // ---- Reusable compact control primitives (elite glassmorphic, touch-friendly) ----
-const CSlider: React.FC<{ label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void }> = ({ label, value, min, max, step = 1, unit, onChange }) => (
-  <div className="py-1.5">
-    <label className="text-slate-300 font-semibold flex justify-between text-xs">
-      <span>{label}</span>
-      <span className="text-sky-400 font-mono tabular-nums">{formatNum(value, step)} {unit}</span>
-    </label>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="w-full mt-1.5 accent-sky-500 h-2 touch-pan-y"
-    />
-  </div>
-);
+const CSlider: React.FC<{ label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void }> = ({ label, value, min, max, step = 1, unit, onChange }) => {
+  const clamp = (v: number) => Math.min(max, Math.max(min, v));
+  const decimals = step.toString().split('.')[1]?.length || 0;
+  const stepValue = (dir: -1 | 1) => clamp(Number((value + dir * step).toFixed(decimals)));
+  const [draft, setDraft] = useState(formatNum(value, step));
+  useEffect(() => { setDraft(formatNum(value, step)); }, [value, step]);
+  const commit = () => {
+    const v = Number(draft);
+    if (Number.isFinite(v)) onChange(clamp(Number(v.toFixed(decimals))));
+    else setDraft(formatNum(value, step));
+  };
+  return (
+    <div className="py-1.5">
+      <label className="text-slate-300 font-semibold flex justify-between text-xs">
+        <span>{label}</span>
+        <span className="text-sky-400 font-mono tabular-nums">{formatNum(value, step)} {unit}</span>
+      </label>
+      <div className="flex items-center gap-2 mt-1.5">
+        <button
+          type="button"
+          aria-label={`Decrease ${label}`}
+          onClick={() => onChange(stepValue(-1))}
+          className="w-11 h-11 shrink-0 rounded-xl border border-slate-700 bg-slate-950 text-sky-300 font-bold transition active:scale-95 focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+        >
+          -
+        </button>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="flex-1 accent-sky-500 h-2 touch-pan-y"
+          aria-label={label}
+        />
+        <button
+          type="button"
+          aria-label={`Increase ${label}`}
+          onClick={() => onChange(stepValue(1))}
+          className="w-11 h-11 shrink-0 rounded-xl border border-slate-700 bg-slate-950 text-sky-300 font-bold transition active:scale-95 focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+        >
+          +
+        </button>
+      </div>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+        className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+        aria-label={`${label} value`}
+      />
+    </div>
+  );
+};
 
 const CToggle: React.FC<{ label: string; value: boolean; onChange: (v: boolean) => void }> = ({ label, value, onChange }) => (
   <button
@@ -223,6 +266,7 @@ const CToggle: React.FC<{ label: string; value: boolean; onChange: (v: boolean) 
       'w-full py-2.5 rounded-xl font-bold border text-xs transition min-h-[40px]',
       value ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-slate-950 text-slate-400 border-slate-800',
     )}
+    style={{ minHeight: 44 }}
   >
     {label}: {value ? 'On' : 'Off'}
   </button>
@@ -238,7 +282,7 @@ const CSelect: React.FC<{ label: string; value: any; options: { v: any; l: strin
           key={o.l}
           onClick={() => onChange(o.v)}
           className={cn(
-            'py-2.5 rounded-xl font-bold border text-xs transition min-h-[40px]',
+            'py-2.5 rounded-xl font-bold border text-xs transition min-h-[44px] active:scale-95',
             value === o.v ? 'bg-sky-500 text-white border-sky-400' : 'bg-slate-950 text-slate-400 border-slate-800',
           )}
         >
@@ -263,6 +307,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isControlsOpen, setIsControlsOpen] = useState(false);
   const isCompact = useIsCompact();
+  const [isBooting, setIsBooting] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setIsBooting(false), 280);
+    return () => window.clearTimeout(t);
+  }, []);
   const [showHint, setShowHint] = useState<boolean>(() => {
     try { return !localStorage.getItem('intellisheet_physics_hint_seen'); } catch { return true; }
   });
@@ -3953,6 +4002,11 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
 
   return (
     <div className="pg-root flex overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
+      {isBooting && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/80">
+          <div className="pg-loading text-cyan-200 text-sm font-semibold">Loading playground</div>
+        </div>
+      )}
       {/* LEFT SIDEBAR: SIMULATION PICKER & CONTROLS */}
       {/* On small screens it slides in over the stage instead of crowding it. */}
       {isSidebarOpen && (
