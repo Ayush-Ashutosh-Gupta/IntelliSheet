@@ -58,7 +58,7 @@ IntelliSheet/
 
 1. Install dependencies.
 
-   ```
+   ```sh
    npm install
    ```
 
@@ -73,7 +73,7 @@ IntelliSheet/
 
 3. Run the dev server.
 
-   ```
+   ```sh
    npm run dev
    ```
 
@@ -81,13 +81,13 @@ IntelliSheet/
 
 4. Build for production.
 
-   ```
+   ```sh
    npm run build
    ```
 
 5. Preview the production build.
 
-   ```
+   ```sh
    npm run preview
    ```
 
@@ -131,14 +131,6 @@ The app is phone-first. Drag, pinch and pan work without scroll traps. The contr
 ## Deployment
 
 The build output goes to `dist/`. The worker entry point is `worker-entry.js` and the manifest is `site-manifest.json`. Assets are served from `dist/` as a single-page app. Set the server environment variables in the hosting dashboard before deploying.
-
-### Netlify
-
-- Build command: `npm run build`
-- Publish directory: `dist`
-- Node version: `22`
-- Add the `LiteRouter_*`, `LITEROUTER_*`, and `UNOROUTER_*` variables in the Netlify dashboard.
-- The SPA fallback and `/api/ai` function redirect are in `netlify.toml`.
 
 ## Credits
 
