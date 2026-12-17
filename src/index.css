@@ -1047,10 +1047,28 @@ body {
   border-radius: 9999px;
   animation: pg-spin 0.9s linear infinite;
 }
+.pg-spinner {
+  width: 48px;
+  height: 48px;
+  border: 3px solid rgba(125, 211, 252, 0.18);
+  border-top-color: #22d3ee;
+  border-right-color: #a855f7;
+  border-radius: 9999px;
+  animation: pg-spin 0.9s linear infinite;
+  box-shadow: 0 0 24px rgba(34, 211, 238, 0.25);
+}
+.pg-boot {
+  animation: pg-fade-in 0.25s ease;
+}
+@keyframes pg-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 @keyframes pg-spin {
   to { transform: rotate(360deg); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pg-root button { transition: none; }
   .pg-loading::before { animation: none; }
+  .pg-spinner { animation: none; }
 }

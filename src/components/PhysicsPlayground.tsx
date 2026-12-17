@@ -612,30 +612,33 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = isLight ? 0.5 : 0.65;
+    scene.environmentIntensity = isLight ? 0.7 : 0.85;
     pmrem.dispose();
 
-    scene.add(new THREE.HemisphereLight(0xffffff, isLight ? 0xdfe9f2 : 0x1a2739, 0.55));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
-    keyLight.position.set(18, 30, 14);
+    scene.add(new THREE.HemisphereLight(0xffffff, isLight ? 0xdfe9f2 : 0x1a2739, 0.6));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.6);
+    keyLight.position.set(20, 32, 16);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(512, 512);
-    keyLight.shadow.camera.left = -45;
-    keyLight.shadow.camera.right = 45;
-    keyLight.shadow.camera.top = 45;
-    keyLight.shadow.camera.bottom = -45;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -50;
+    keyLight.shadow.camera.right = 50;
+    keyLight.shadow.camera.top = 50;
+    keyLight.shadow.camera.bottom = -50;
     keyLight.shadow.camera.near = 5;
-    keyLight.shadow.camera.far = 95;
-    keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.02;
-    keyLight.shadow.radius = 4;
+    keyLight.shadow.camera.far = 100;
+    keyLight.shadow.bias = -0.0003;
+    keyLight.shadow.normalBias = 0.025;
+    keyLight.shadow.radius = 5;
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(isLight ? 0x7dd3fc : 0x38bdf8, 1.15);
-    rimLight.position.set(-22, 12, -18);
+    const rimLight = new THREE.DirectionalLight(isLight ? 0x7dd3fc : 0x38bdf8, 1.4);
+    rimLight.position.set(-24, 14, -20);
     scene.add(rimLight);
-    const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
-    fillLight.position.set(-14, 8, 22);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    fillLight.position.set(-16, 10, 24);
     scene.add(fillLight);
+    const accentPoint = new THREE.PointLight(0xa855f7, 0.9, 60);
+    accentPoint.position.set(0, 6, 0);
+    scene.add(accentPoint);
 
     // Soft studio floor: real shadows, a fading grid, and a light pool. No hard square edge.
     const groundGroup = new THREE.Group();
@@ -670,16 +673,16 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     glow.position.y = 0.02;
     groundGroup.add(glow);
 
-    // One shared material set for every 3D object.
-    const matBlue = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.16, metalness: 0.05 });
-    const matPurple = new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.2, metalness: 0.05 });
-         const matSat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, emissive: 0x1e3a8a, emissiveIntensity: 0.15, roughness: 0.22, metalness: 0.35 });
-         const matMoon = new THREE.MeshStandardMaterial({ color: 0xb6c2d4, emissive: 0x334155, emissiveIntensity: 0.2, roughness: 0.45, metalness: 0.3 });
-    const matMetal = new THREE.MeshStandardMaterial({ color: 0x9fb2c8, roughness: 0.34, metalness: 0.85 });
-    const matDarkMetal = new THREE.MeshStandardMaterial({ color: 0x47597a, roughness: 0.42, metalness: 0.8 });
-    const matAmber = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.1 });
-         const matStar = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-         const matHalo = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.22, depthWrite: false });
+    // Premium material set: clearcoat, subtle iridescence and emissive glow.
+    const matBlue = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, roughness: 0.12, metalness: 0.08, clearcoat: 0.85, clearcoatRoughness: 0.18, emissive: 0x0ea5e9, emissiveIntensity: 0.22 });
+    const matPurple = new THREE.MeshPhysicalMaterial({ color: 0xa855f7, roughness: 0.14, metalness: 0.08, clearcoat: 0.8, clearcoatRoughness: 0.2, emissive: 0x7c3aed, emissiveIntensity: 0.2 });
+    const matSat = new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, emissive: 0x1e3a8a, emissiveIntensity: 0.22, roughness: 0.18, metalness: 0.4, clearcoat: 0.6, clearcoatRoughness: 0.22 });
+    const matMoon = new THREE.MeshPhysicalMaterial({ color: 0xb6c2d4, emissive: 0x334155, emissiveIntensity: 0.25, roughness: 0.4, metalness: 0.35, clearcoat: 0.3 });
+    const matMetal = new THREE.MeshPhysicalMaterial({ color: 0x9fb2c8, roughness: 0.22, metalness: 0.92, clearcoat: 0.5, clearcoatRoughness: 0.15 });
+    const matDarkMetal = new THREE.MeshPhysicalMaterial({ color: 0x47597a, roughness: 0.32, metalness: 0.85, clearcoat: 0.4, clearcoatRoughness: 0.2 });
+    const matAmber = new THREE.MeshPhysicalMaterial({ color: 0xfbbf24, roughness: 0.2, metalness: 0.15, emissive: 0xf59e0b, emissiveIntensity: 0.35, clearcoat: 0.7, clearcoatRoughness: 0.15 });
+    const matStar = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    const matHalo = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.24, depthWrite: false, blending: THREE.AdditiveBlending });
     const trailBlue = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
     const trailPurple = new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.85 });
     const trailFaint = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.4 });
@@ -720,7 +723,7 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
     const sparkAttr = new THREE.BufferAttribute(sparkArr, 3);
     sparkAttr.setUsage(THREE.DynamicDrawUsage);
     sparkGeo.setAttribute('position', sparkAttr);
-    const sparkPoints = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ color: 0xfbbf24, size: 0.22, transparent: true, opacity: 0.95, depthWrite: false }));
+    const sparkPoints = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ color: 0xfbbf24, size: 0.28, transparent: true, opacity: 1.0, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true }));
     sparkPoints.frustumCulled = false;
     balGroup.add(sparkPoints);
     scene.add(balGroup);
@@ -4003,8 +4006,10 @@ export const PhysicsPlayground: React.FC<PhysicsPlaygroundProps> = ({ onClose, o
   return (
     <div className="pg-root flex overflow-hidden text-slate-100 font-sans select-none" style={{ background: 'var(--glass-bg)', color: 'var(--ink)' }}>
       {isBooting && (
-        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/80">
-          <div className="pg-loading text-cyan-200 text-sm font-semibold">Loading playground</div>
+        <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-slate-950/85 backdrop-blur-sm pg-boot">
+          <div className="pg-spinner" aria-hidden="true" />
+          <div className="text-cyan-200 text-sm font-semibold tracking-wide">Loading playground</div>
+          <div className="text-slate-400 text-xs">Preparing 3D scene…</div>
         </div>
       )}
       {/* LEFT SIDEBAR: SIMULATION PICKER & CONTROLS */}
