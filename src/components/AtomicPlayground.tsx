@@ -35,6 +35,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { ALL_ELEMENTS_118, getFullElectronShells, ElementData } from '../data/elements118';
 import { disposeObject3D, releaseRenderer } from '../lib/three-cleanup';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { usePageVisible, createAdaptivePixelRatio } from '../lib/use-page-visible';
 import { useIsCompact } from '../lib/use-container-size';
 
@@ -949,6 +950,11 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       scene = new THREE.Scene();
       scene.background = new THREE.Color(theme === 'dark' ? 0x030712 : 0xf8fafc);
 
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = theme === 'dark' ? 0.7 : 0.55;
+      pmrem.dispose();
+
       // Camera initialization centered cleanly
       camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
       cameraRef.current = camera;
@@ -962,24 +968,29 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.display = 'block';
 
-      // Lighting: soft ambient + key/fill/rim for depth without heavy glow
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
+      // Lighting: premium multi-point setup for depth and glow
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
       scene.add(ambientLight);
 
-      const hemiLight = new THREE.HemisphereLight(0xcfe8ff, 0x0f172a, 0.45);
+      const hemiLight = new THREE.HemisphereLight(0xcfe8ff, 0x0f172a, 0.5);
       scene.add(hemiLight);
 
-      const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.1);
-      dirLight1.position.set(20, 30, 20);
+      const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.3);
+      dirLight1.position.set(22, 34, 22);
+      dirLight1.castShadow = true;
       scene.add(dirLight1);
 
-      const dirLight2 = new THREE.DirectionalLight(0x94a3b8, 0.5);
-      dirLight2.position.set(-20, -10, -20);
+      const dirLight2 = new THREE.DirectionalLight(0x94a3b8, 0.6);
+      dirLight2.position.set(-22, -12, -22);
       scene.add(dirLight2);
 
-      const rimPoint = new THREE.PointLight(0x38bdf8, 0.9, 60);
+      const rimPoint = new THREE.PointLight(0x38bdf8, 1.2, 70);
       rimPoint.position.set(-18, 12, -14);
       scene.add(rimPoint);
+
+      const accentPoint = new THREE.PointLight(0xa855f7, 0.9, 50);
+      accentPoint.position.set(14, 8, 12);
+      scene.add(accentPoint);
 
       // Grid Floor Helper for spatial awareness (merged to one draw call)
       const gridHelper = new THREE.GridHelper(80, 40, 0x1e293b, 0x0f172a);
@@ -1018,7 +1029,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
           const ballRadius = 2.2;
           const ballGeo = new THREE.SphereGeometry(ballRadius, 16, 12);
           sharedGeos.ball ??= ballGeo;
-          const ballMat = new THREE.MeshStandardMaterial({ color: colorInfo.main, roughness: 0.3, metalness: 0.2, emissive: colorInfo.emissive, emissiveIntensity: 0.4 });
+          const ballMat = new THREE.MeshPhysicalMaterial({ color: colorInfo.main, roughness: 0.22, metalness: 0.28, emissive: colorInfo.emissive, emissiveIntensity: 0.55, clearcoat: 0.7, clearcoatRoughness: 0.2 });
           const ballMesh = new THREE.Mesh(ballGeo, ballMat);
           ballMesh.userData = { atomId };
           nucleusGroup.add(ballMesh);
@@ -1100,18 +1111,24 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
       const protonGeo = new THREE.SphereGeometry(0.48, 12, 10);
       const neutronGeo = new THREE.SphereGeometry(0.48, 12, 10);
 
-      const protonMat = new THREE.MeshStandardMaterial({
+      const protonMat = new THREE.MeshPhysicalMaterial({
         color: 0xf43f5e,
         emissive: 0x9f1239,
-        emissiveIntensity: 0.6,
-        roughness: 0.25
+        emissiveIntensity: 0.7,
+        roughness: 0.2,
+        metalness: 0.1,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.18
       });
 
-      const neutronMat = new THREE.MeshStandardMaterial({
+      const neutronMat = new THREE.MeshPhysicalMaterial({
         color: 0x38bdf8,
         emissive: 0x0369a1,
-        emissiveIntensity: 0.4,
-        roughness: 0.3
+        emissiveIntensity: 0.5,
+        roughness: 0.22,
+        metalness: 0.1,
+        clearcoat: 0.5,
+        clearcoatRoughness: 0.2
       });
 
       // Fibonacci sphere packing
@@ -1176,12 +1193,14 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
 
       if (modelType === 'deBroglie') {
         const eGeo = new THREE.SphereGeometry(0.28, 10, 8);
-        const eMat = new THREE.MeshStandardMaterial({
+        const eMat = new THREE.MeshPhysicalMaterial({
           color: atomId === 'atom1' ? 0x06b6d4 : 0xc084fc,
           emissive: atomId === 'atom1' ? 0x0891b2 : 0x9333ea,
-          emissiveIntensity: 1.1,
-          roughness: 0.2,
-          metalness: 0.3
+          emissiveIntensity: 1.3,
+          roughness: 0.15,
+          metalness: 0.25,
+          clearcoat: 0.5,
+          clearcoatRoughness: 0.15
         });
 
         shells.forEach((countInShell, shellIdx) => {
@@ -1846,8 +1865,10 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
   return (
     <div className="pg-root fixed inset-0 z-50 bg-[#030712] text-slate-100 flex flex-col lg:flex-row overflow-hidden font-sans select-none">
       {isBooting && (
-        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/80">
-          <div className="pg-loading text-cyan-200 text-sm font-semibold">Loading playground</div>
+        <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-slate-950/85 backdrop-blur-sm pg-boot">
+          <div className="pg-spinner" aria-hidden="true" />
+          <div className="text-cyan-200 text-sm font-semibold tracking-wide">Loading playground</div>
+          <div className="text-slate-400 text-xs">Preparing 3D scene…</div>
         </div>
       )}
       
