@@ -67,6 +67,7 @@ import { ThemeContext, useTheme } from './theme';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { buildDefaultSyllabus, migratePreferences, syllabusToSubjects, trackSummary, type SyllabusSubject, type Track } from './syllabus';
+import { findSyllabusOnline, type SyllabusBuildResult, type SyllabusSource } from './syllabus-web';
 import { TrackFields, type TrackFieldsValue } from './components/TrackFields';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { generateWithProviders, AI_BUSY_MESSAGE } from './providers';
@@ -143,6 +144,8 @@ interface UserPreferences {
   institute?: string;
   syllabus?: SyllabusSubject[];
   syllabusSource?: 'default' | 'ai' | 'edited';
+  syllabusSources?: SyllabusSource[];
+  syllabusMode?: 'web' | 'outline';
   subjects: string[];
   avatarStyle?: string;
   avatarSeed?: string;
@@ -294,106 +297,42 @@ const extractJSON = (text: string) => {
   }
 };
 
-const generateFallbackContent = (prompt: string, systemInstruction?: string): string => {
-  const isJSON = (systemInstruction && systemInstruction.includes('JSON')) || prompt.toLowerCase().includes('json');
+const AI_RETRY_MESSAGE = 'IntelliSheet-AI could not finish that right now. Please try again.';
 
-  const chapterMatch = prompt.match(/Chapters?:\s*([^\n]+)/i) || prompt.match(/topic[s]?:\s*([^\n]+)/i) || prompt.match(/about:\s*([^\n]+)/i);
-  const topicName = chapterMatch ? chapterMatch[1].trim() : "Study Module";
+const AIError = ({ message, onRetry }: { message: string; onRetry?: () => void }) => (
+  <div className="alert alert-error">
+    <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+    <p className="text-sm flex-1">{message}</p>
+    {onRetry && (
+      <button
+        type="button"
+        onClick={onRetry}
+        className="btn-glass btn-secondary !px-3 !py-1.5 text-xs shrink-0 flex items-center gap-1.5"
+      >
+        <RefreshCcw className="w-3.5 h-3.5" /> Try again
+      </button>
+    )}
+  </div>
+);
 
-  if (isJSON) {
-    if (prompt.toLowerCase().includes('flashcard')) {
-      return JSON.stringify([
-        { front: `What is the core definition or theorem of ${topicName}?`, back: `**${topicName}** establishes fundamental relationships between core variables and principles in this syllabus.` },
-        { front: `What are the key governing formulas in ${topicName}?`, back: `Standard equations:\n$$f(x) = \\int_{a}^{b} g(x) dx \\quad \\text{and} \\quad E = mc^2$$` },
-        { front: `What is a common pitfall or misconception in ${topicName}?`, back: `Failing to check domain restrictions, boundary conditions, or unit conversions.` },
-        { front: `How do you apply ${topicName} in competitive problem solving?`, back: `Identify given parameters, apply conservation laws or formulas, and verify dimensional consistency.` },
-        { front: `What is the derivative or rate-of-change relationship in ${topicName}?`, back: `$$\\frac{df}{dx} = \\lim_{h \\to 0} \\frac{f(x+h) - f(x)}{h}$$` }
-      ]);
+const generateAIContentJSON = async (prompt: string, systemInstruction?: string, useSearch: boolean = false): Promise<any> => {
+  let lastError: any;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const text = await generateAIContent(
+      attempt === 0
+        ? prompt
+        : `${prompt}\n\nYour previous reply was not valid JSON. Reply again with ONLY valid JSON, no markdown fences and no extra text.`,
+      systemInstruction,
+      useSearch,
+    );
+    try {
+      return extractJSON(text);
+    } catch (parseErr) {
+      lastError = parseErr;
     }
-
-    if (prompt.toLowerCase().includes('video') || prompt.toLowerCase().includes('youtube')) {
-      return JSON.stringify([
-        { title: `Complete Masterclass: ${topicName}`, channel: "Academic AI Masterclass", thumbnail: "https://picsum.photos/seed/edu1/320/180", link: `https://www.youtube.com/results?search_query=${encodeURIComponent(topicName + ' masterclass')}`, duration: "28:40" },
-        { title: `Top Exam Problems & Short Tricks: ${topicName}`, channel: "JEE & Academic Prep", thumbnail: "https://picsum.photos/seed/edu2/320/180", link: `https://www.youtube.com/results?search_query=${encodeURIComponent(topicName + ' problem solving')}`, duration: "22:15" },
-        { title: `Visualizing Concepts in ${topicName}`, channel: "Visual Science & Math", thumbnail: "https://picsum.photos/seed/edu3/320/180", link: `https://www.youtube.com/results?search_query=${encodeURIComponent(topicName + ' visualization')}`, duration: "16:10" }
-      ]);
-    }
-
-    return JSON.stringify([
-      {
-        id: 1,
-        question: `In **${topicName}**, what is the primary condition required for mathematical stability or physical equilibrium?`,
-        options: [
-          "The governing differential operator must have real non-zero eigenvalues",
-          "Boundary conditions must satisfy fundamental conservation principles",
-          "The first derivative must be strictly monotonic across all limits",
-          "All system coefficients must be integers"
-        ],
-        correctAnswer: "Boundary conditions must satisfy fundamental conservation principles",
-        explanation: "In classical and modern physical formulations, conservation principles dictate equilibrium and boundary stability."
-      },
-      {
-        id: 2,
-        question: `Evaluating the integral $I = \\int_{0}^{\\pi/2} \\frac{\\sin(x)}{\\sin(x) + \\cos(x)} dx$ related to **${topicName}** yields:`,
-        options: ["\\pi / 4", "\\pi / 2", "1", "0"],
-        correctAnswer: "\\pi / 4",
-        explanation: "Applying the symmetry identity $\\int_{a}^{b} f(x)dx = \\int_{a}^{b} f(a+b-x)dx$, $2I = \\int_{0}^{\\pi/2} 1 dx = \\pi/2 \\implies I = \\pi/4$."
-      },
-      {
-        id: 3,
-        question: `Which of the following is a critical pitfall when solving advanced problems in **${topicName}**?`,
-        options: [
-          "Ignoring domain restrictions and singular points",
-          "Using integration by parts",
-          "Checking unit dimensions",
-          "Applying substitution"
-        ],
-        correctAnswer: "Ignoring domain restrictions and singular points",
-        explanation: "Ignoring singularities or domain boundaries leads to undefined expressions or incorrect sign changes."
-      }
-    ]);
   }
-
-  return `# ${topicName}: Master Study Notes
-
-*(Generated with IntelliSheet-AI. IntelliSheet-AI was busy, so this is the built-in backup copy.)*
-
----
-
-## 1. Core Concepts & Theoretical Foundation
-
-**${topicName}** forms a cornerstone of competitive and academic curricula. Mastering this chapter requires a solid grasp of fundamental definitions and analytical techniques.
-
-### Fundamental Identities & Equations
-- **Binomial / General Term Expansion:**
-  $$(a + b)^n = \\sum_{k=0}^{n} \\binom{n}{k} a^{n-k} b^k$$
-
-- **Fundamental Theorem of Calculus (Leibniz Rule):**
-  $$\\frac{d}{dx}\\left( \\int_{g(x)}^{h(x)} f(t) dt \\right) = f(h(x))\\cdot h'(x) - f(g(x))\\cdot g'(x)$$
-
-- **Symmetric Definite Integral Property:**
-  $$\\int_{a}^{b} f(x) dx = \\int_{a}^{b} f(a+b-x) dx$$
-
----
-
-## 2. Common Pitfalls & Traps in Exams
-1. **Domain Violations:** Always check singular points before substituting or dividing equations.
-2. **Dimensional Consistency:** Verify unit dimensions across both sides of formulas.
-3. **Sign Convention Errors:** Watch for direction signs in vector calculus and definite integrals.
-
----
-
-## 3. High-Yield Practice Problem
-
-**Problem:** Evaluate the integral $I = \\int_{0}^{1} \\frac{\\ln(1+x)}{1+x^2} dx$.
-
-**Solution:**
-Substitute $x = \\tan\\theta \\implies dx = \\sec^2\\theta d\\theta$. The limits change from $0 \\to 1$ to $0 \\to \\pi/4$.
-$$I = \\int_{0}^{\\pi/4} \\ln(1+\\tan\\theta) d\\theta$$
-Using $\\tan(\\pi/4 - \\theta) = \\frac{1-\\tan\\theta}{1+\\tan\\theta}$, applying the King's property yields:
-$$I = \\int_{0}^{\\pi/4} \\ln\\left(1 + \\frac{1-\\tan\\theta}{1+\\tan\\theta}\\right) d\\theta = \\int_{0}^{\\pi/4} \\ln\\left(\\frac{2}{1+\\tan\\theta}\\right) d\\theta$$
-$$I = \\int_{0}^{\\pi/4} \\ln(2) d\\theta - I \\implies 2I = \\frac{\\pi}{4} \\ln(2) \\implies I = \\frac{\\pi}{8} \\ln(2)$$
-`;
+  console.warn('IntelliSheet-AI returned an invalid reply twice:', lastError);
+  throw new Error(AI_RETRY_MESSAGE);
 };
 
 const generateAIContent = async (prompt: string, systemInstruction?: string, useSearch: boolean = false) => {
@@ -960,7 +899,7 @@ const SetupModal = ({ onComplete }: { onComplete: (prefs: UserPreferences) => vo
       type: 'academic', country: 'India', board: 'CBSE', grade: 'Grade 9', subjects: [],
       avatarStyle: 'avataaars', avatarSeed: 'Felix', username: 'Guest Scholar', competitiveTarget: 'None',
       level: 'school', programme: 'CBSE', year: 'Grade 9', stream: '', branch: '', specialisation: '', institute: '',
-      syllabusSource: 'default',
+      syllabusSource: 'default', syllabusSources: [],
     };
     base.syllabus = buildDefaultSyllabus(prefsToTrack(base));
     return base;
@@ -970,7 +909,7 @@ const SetupModal = ({ onComplete }: { onComplete: (prefs: UserPreferences) => vo
   const handleTrackChange = (track: TrackFieldsValue) => {
     setPrefs((prev) => {
       const next = syncLegacy(prev, track);
-      return { ...next, syllabus: buildDefaultSyllabus(track), syllabusSource: 'default' as const };
+      return { ...next, syllabus: buildDefaultSyllabus(track), syllabusSource: 'default' as const, syllabusSources: [], syllabusMode: undefined };
     });
   };
 
@@ -1354,12 +1293,7 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
           <p className="theme-subtext">Choose country, board, and topics for your notes</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleGenerate} />}
 
         <FallbackNotice isFallback={isAcademicFallback(form.country, form.board, form.grade)} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -1481,12 +1415,7 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
             <p className="theme-subtext">Choose your exam and target year</p>
           </div>
 
-          {error && (
-            <div className="alert alert-error">
-              <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-              <p className="text-sm">{error}</p>
-            </div>
-          )}
+          {error && <AIError message={error} onRetry={handleGenerate} />}
 
           <FallbackNotice isFallback={isCompetitiveFallback(form.country, form.exam)} />
 
@@ -1628,12 +1557,7 @@ const FormulaSheet = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, o
           <p className="theme-subtext">Choose type and topics for your formula sheet</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleGenerate} />}
 
         {form.type === 'academic' 
           ? <FallbackNotice isFallback={isAcademicFallback(form.country, form.board, form.grade)} />
@@ -1782,17 +1706,11 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
     ]`;
     
     try {
-      const content = await generateAIContent(prompt, "You are a test generator. Return ONLY valid JSON.");
-      let parsed;
-      try {
-        parsed = extractJSON(content);
-      } catch (parseErr) {
-        console.warn("Test Generation JSON parse failed, utilizing fallback content generator:", parseErr);
-        const fallback = generateFallbackContent(prompt, "You are a test generator. Return ONLY valid JSON.");
-        parsed = extractJSON(fallback);
-      }
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("Invalid output format generated");
-      setTestData(parsed);
+      const parsed = await generateAIContentJSON(prompt, "You are a test generator. Return ONLY valid JSON.");
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.questions) ? parsed.questions : []);
+      const valid = list.filter((q: any) => q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length >= 2);
+      if (valid.length === 0) throw new Error("IntelliSheet-AI could not build the test. Please try again.");
+      setTestData(valid);
       setTimeLeft(form.timeLimit * 60);
     } catch (e: any) {
       console.error("Test Generation Error", e);
@@ -2016,12 +1934,7 @@ const TestGenerator = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
           <p className="theme-subtext">Configure your timed assessment</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleGenerate} />}
 
         {form.mode === 'academic' 
           ? <FallbackNotice isFallback={isAcademicFallback(userPrefs.country, form.exam, userPrefs.grade)} />
@@ -2175,17 +2088,11 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
     ]`;
     
     try {
-      const content = await generateAIContent(prompt, "You are a practice session generator. Return ONLY valid JSON.");
-      let parsed;
-      try {
-        parsed = extractJSON(content);
-      } catch (parseErr) {
-        console.warn("Practice Generation JSON parse failed, utilizing fallback content generator:", parseErr);
-        const fallback = generateFallbackContent(prompt, "You are a practice session generator. Return ONLY valid JSON.");
-        parsed = extractJSON(fallback);
-      }
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("Invalid output format generated");
-      setPracticeData(parsed);
+      const parsed = await generateAIContentJSON(prompt, "You are a practice session generator. Return ONLY valid JSON.");
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.questions) ? parsed.questions : []);
+      const valid = list.filter((q: any) => q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length >= 2);
+      if (valid.length === 0) throw new Error("IntelliSheet-AI could not build the practice session. Please try again.");
+      setPracticeData(valid);
       setCurrentQuestion(0);
       setAnswers({});
       setShowExplanation(false);
@@ -2312,12 +2219,7 @@ const PracticeSession = ({ userPrefs, onComplete }: { userPrefs: UserPreferences
           <p className="theme-subtext">Practice with instant feedback and step-by-step solutions</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleGenerate} />}
 
         {form.mode === 'academic' 
           ? <FallbackNotice isFallback={isAcademicFallback(userPrefs.country, form.exam, userPrefs.grade)} />
@@ -2419,7 +2321,7 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
     setLoading(true);
     setError(null);
     const prompt = `Find top educational YouTube videos about: ${syllabus}.
-    You are an ELITE GRADE content curator. You MUST use Google Search to find REAL YouTube videos.
+    You are an ELITE GRADE content curator. You MUST use web search to find REAL YouTube videos.
     Provide the ACTUAL video titles, channel names, and real YouTube watch URLs. Do NOT hallucinate.
     For the thumbnail, you can leave it blank or extrapolate from the video ID if you know it, otherwise use a placeholder.
     Return ONLY a JSON array of objects with this exact structure:
@@ -2434,18 +2336,12 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
     ]`;
     
     try {
-      const content = await generateAIContent(prompt, "You are a video finder. Return ONLY valid JSON.", true);
-      let parsed;
-      try {
-        parsed = extractJSON(content);
-      } catch (parseErr) {
-        console.warn("Video Finder JSON parse failed, utilizing fallback content generator:", parseErr);
-        const fallback = generateFallbackContent(prompt, "You are a video finder. Return ONLY valid JSON.");
-        parsed = extractJSON(fallback);
-      }
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("Invalid output format generated");
+      const parsed = await generateAIContentJSON(prompt, "You are a video finder. Return ONLY valid JSON.", true);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.videos) ? parsed.videos : []);
+      const valid = list.filter((v: any) => v && typeof v.title === 'string' && v.title.trim());
+      if (valid.length === 0) throw new Error("IntelliSheet-AI could not find videos. Please try again.");
       // Use standard search link if actual link is missing or looks fake
-      const normalizedVideos = parsed.map((v: any) => ({
+      const normalizedVideos = valid.map((v: any) => ({
         ...v,
         link: (!v.link || !v.link.includes('youtube.com/watch')) ? `https://www.youtube.com/results?search_query=${encodeURIComponent(v.title + ' ' + v.channel)}` : v.link
       }));
@@ -2467,12 +2363,7 @@ const VideoFinder = ({ onComplete }: { onComplete: (data: any) => void }) => {
           <p className="theme-subtext">Find the best educational content for any topic</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleSearch} />}
 
         <div className="space-y-4">
           <label className="field-label">Topic or Syllabus</label>
@@ -2539,7 +2430,7 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
     setLoading(true);
     setError(null);
     const prompt = `Conduct ELITE GRADE, deep academic research on: ${topic}.
-    You are a world-class academic researcher. You MUST use Google Search to find up-to-date and factual information.
+    You are a world-class academic researcher. You MUST use web search to find up-to-date and factual information.
     Provide a comprehensive, highly structured report in Markdown.
     Include:
     1. Abstract / Executive Summary.
@@ -2567,14 +2458,9 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
       <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-3xl theme-heading">AI Researcher</h2>
-          <p className="theme-subtext">Deep-dive into any academic topic with comprehensive AI research (Powered by Google Search)</p>
+          <p className="theme-subtext">Deep-dive into any academic topic with comprehensive AI research (with live web sources)</p>
         </div>
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleResearch} />}
         <div className="space-y-6">
           <div className="space-y-2">
             <label className="field-label">Research Topic</label>
@@ -2760,17 +2646,11 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
     Return ONLY a JSON array: [{"front": "Question/Term (can use LaTeX)", "back": "Answer/Definition (can use LaTeX)"}]`;
     
     try {
-      const content = await generateAIContent(prompt, "You are a flashcard generator. Return ONLY valid JSON.");
-      let parsed;
-      try {
-        parsed = extractJSON(content);
-      } catch (parseErr) {
-        console.warn("Flashcards JSON parse failed, utilizing fallback content generator:", parseErr);
-        const fallback = generateFallbackContent(prompt, "You are a flashcard generator. Return ONLY valid JSON.");
-        parsed = extractJSON(fallback);
-      }
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("Invalid output format generated");
-      setCards(parsed);
+      const parsed = await generateAIContentJSON(prompt, "You are a flashcard generator. Return ONLY valid JSON.");
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.flashcards) ? parsed.flashcards : (Array.isArray(parsed?.cards) ? parsed.cards : []));
+      const valid = list.filter((c: any) => c && typeof c.front === 'string' && typeof c.back === 'string');
+      if (valid.length === 0) throw new Error("IntelliSheet-AI could not build flashcards. Please try again.");
+      setCards(valid);
       onComplete({ topic, cards: parsed });
     } catch (e: any) {
       console.error("Flashcards Generation Error", e);
@@ -2854,12 +2734,7 @@ const Flashcards = ({ onComplete }: { onComplete: (data: any) => void }) => {
           <p className="theme-subtext">Generate interactive flashcards for active recall</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleGenerate} />}
 
         <div className="space-y-6">
           <div className="space-y-2">
@@ -2995,12 +2870,7 @@ const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
           <p className="theme-subtext">Get instant, step-by-step solutions to any problem</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleSolve} />}
 
         <div className="space-y-6">
           <div className="space-y-2">
@@ -3075,12 +2945,7 @@ const Summarizer = ({ onComplete }: { onComplete: (data: any) => void }) => {
           <p className="theme-subtext">Convert long chapters or articles into concise notes</p>
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleSummarize} />}
 
         <div className="space-y-6">
           <div className="space-y-2">
@@ -3175,12 +3040,7 @@ const Calculator = () => {
           ))}
         </div>
 
-        {error && (
-          <div className="alert alert-error">
-            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
-          </div>
-        )}
+        {error && <AIError message={error} onRetry={handleAISolve} />}
 
         <div className="space-y-6">
           <div className="relative">
@@ -3267,7 +3127,7 @@ export default function App() {
       type: 'academic', country: 'India', board: 'CBSE', grade: 'Grade 10', subjects: [],
       avatarStyle: 'avataaars', avatarSeed: 'Felix', username: 'Guest User', competitiveTarget: 'None',
       level: 'school', programme: 'CBSE', year: 'Grade 10', stream: '', branch: '', specialisation: '', institute: '',
-      syllabusSource: 'default',
+      syllabusSource: 'default', syllabusSources: [],
     };
     base.syllabus = buildDefaultSyllabus(prefsToTrack(base));
     return base;
@@ -3325,37 +3185,22 @@ export default function App() {
   const handleSetupComplete = (prefs: UserPreferences) => {
     const prevTrack = prefsToTrack(userPrefs);
     const nextTrack = prefsToTrack(prefs);
-    const trackChanged = ['level','programme','year','stream','branch','specialisation'].some(
+    const trackChanged = ['level','programme','year','stream','branch','specialisation','institute','country'].some(
       (k) => String((prevTrack as any)[k] || '') !== String((nextTrack as any)[k] || '')
     );
     let finalPrefs = syncLegacy(prefs, nextTrack);
     if (trackChanged) {
-      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: 'default' as const };
+      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: 'default' as const, syllabusSources: [], syllabusMode: undefined };
     } else if (!finalPrefs.syllabus || finalPrefs.syllabus.length === 0) {
-      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: finalPrefs.syllabusSource || 'default' };
+      finalPrefs = { ...finalPrefs, syllabus: buildDefaultSyllabus(nextTrack), syllabusSource: finalPrefs.syllabusSource || 'default', syllabusSources: finalPrefs.syllabusSources || [], syllabusMode: finalPrefs.syllabusMode };
     }
     setUserPrefs(finalPrefs);
     localStorage.setItem('intellisheet_user_prefs', JSON.stringify(finalPrefs));
     setShowSetup(false);
   };
 
-  const buildAISyllabus = async (): Promise<SyllabusSubject[]> => {
-    const track = prefsToTrack(userPrefs);
-    const prompt = `Build a syllabus as JSON for this student:\nInstitute: ${track.institute || 'Not given'}\nLevel: ${track.level}\nBoard/Programme: ${track.programme}\nGrade/Year/Semester: ${track.year}${track.stream ? '\nStream: ' + track.stream : ''}${track.branch ? '\nBranch: ' + track.branch : ''}${track.specialisation ? '\nSpecialisation: ' + track.specialisation : ''}\nCountry: ${track.country}\nUse the institute's real syllabus if you know it. Give 4 to 7 subjects for this grade/year/semester only, in a sensible teaching order. For each subject give 6 to 12 chapters/units in order. Return ONLY a JSON array like [{"name":"Mathematics","chapters":["Chapter 1","Chapter 2"]}] with no other text.`;
-    const text = await generateAIContent(prompt, 'You build student syllabuses. Return ONLY valid JSON.', true);
-    let parsed: any;
-    try { parsed = extractJSON(text); } catch { throw new Error('IntelliSheet-AI could not build a syllabus right now. Try again in a moment. Your built-in default syllabus is still saved.'); }
-    const list = Array.isArray(parsed) ? parsed : (parsed?.subjects || parsed?.syllabus || []);
-    const subjects: SyllabusSubject[] = (Array.isArray(list) ? list : []).map((item: any, i: number) => {
-      const name = String(item.name || item.subject || item.title || '').trim();
-      const rawChapters = item.chapters || item.units || item.topics || [];
-      const chapters = (Array.isArray(rawChapters) ? rawChapters : []).map((c: any) => String(c?.name || c?.title || c || '').trim()).filter(Boolean);
-      return { id: `ai-${i}-${Date.now()}`, name, chapters };
-    }).filter((x: SyllabusSubject) => x.name);
-    if (subjects.length === 0) {
-      throw new Error('IntelliSheet-AI could not build a syllabus right now. Try again in a moment. Your built-in default syllabus is still saved.');
-    }
-    return subjects;
+  const buildAISyllabus = async (onStage?: (stage: string) => void): Promise<SyllabusBuildResult> => {
+    return findSyllabusOnline(prefsToTrack(userPrefs), onStage);
   };
 
   useEffect(() => {
@@ -3545,9 +3390,11 @@ export default function App() {
             track={prefsToTrack(userPrefs)}
             syllabus={userPrefs.syllabus && userPrefs.syllabus.length ? userPrefs.syllabus : buildDefaultSyllabus(prefsToTrack(userPrefs))}
             source={userPrefs.syllabusSource || 'default'}
-            onChange={(subjects, source) => handleSetupComplete({ ...userPrefs, syllabus: subjects, syllabusSource: source })}
+            sources={userPrefs.syllabusSources || []}
+            mode={userPrefs.syllabusMode}
+            onChange={(subjects, source, meta) => handleSetupComplete({ ...userPrefs, syllabus: subjects, syllabusSource: source, syllabusSources: meta?.sources ?? userPrefs.syllabusSources ?? [], syllabusMode: meta?.mode ?? userPrefs.syllabusMode })}
             onBuildAI={buildAISyllabus}
-            onReset={() => handleSetupComplete({ ...userPrefs, syllabus: buildDefaultSyllabus(prefsToTrack(userPrefs)), syllabusSource: 'default' })}
+            onReset={() => handleSetupComplete({ ...userPrefs, syllabus: buildDefaultSyllabus(prefsToTrack(userPrefs)), syllabusSource: 'default', syllabusSources: [], syllabusMode: undefined })}
           />
           </React.Suspense>
         );

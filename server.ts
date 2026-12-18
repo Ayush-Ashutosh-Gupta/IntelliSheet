@@ -3,13 +3,14 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 import { poolsFromEnv, tryPool, poolReady } from "./src/ai-server-core";
+import { webSearch, readWebPage } from "./src/web-tools";
 
 dotenv.config();
 
-// IntelliSheet-AI server steps. Keys live only in the server environment:
-// Numbered keys LiteRouter_1 to LiteRouter_5 (in order) plus the joined
-// list keys, up to 5 each, and optional model name overrides. The browser
-// only ever calls POST /api/ai and only ever sees the name IntelliSheet-AI.
+// IntelliSheet-AI server step. Keys live only in the server environment:
+// UNOROUTER_KEYS (comma list) or numbered UnoRouter_1 to UnoRouter_5 (in
+// order), and an optional model override. The browser only ever calls
+// POST /api/ai and only ever sees the name IntelliSheet-AI.
 const aiPools = poolsFromEnv(process.env);
 
 async function startServer() {
@@ -36,6 +37,25 @@ async function startServer() {
     }
     if (aiPools.length === 0) return res.status(404).json({ error: "No server step is set up" });
     return res.status(503).json(debug ? { error: "busy", trace } : { error: "busy" });
+  });
+
+  // Universal syllabus finder: web search and real page reading.
+  app.get("/api/web/search", async (req, res) => {
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    if (!q.trim()) return res.json({ results: [] });
+    try {
+      const results = await webSearch(q);
+      return res.json({ results });
+    } catch {
+      return res.json({ results: [] });
+    }
+  });
+
+  app.get("/api/web/read", async (req, res) => {
+    const url = typeof req.query.url === "string" ? req.query.url : "";
+    const out = await readWebPage(url);
+    if ("error" in out) return res.status(out.status).json({ error: out.error });
+    return res.json(out);
   });
 
   // Vite middleware for development

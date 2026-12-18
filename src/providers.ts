@@ -4,13 +4,16 @@
 // try up to four services in a fixed order. The first one that answers wins:
 //
 //   1. A keyless browser-direct service (the user's own per-IP limit).
-//   2. Our server, with pooled keys for a second service (server only).
-//   3. Our server, with pooled keys for a third service (server only).
+//   2. A keyless browser-direct gateway.
+//   3. Our server, with pooled keys (server only).
 //   4. A keyless browser-direct service that is slow, so it comes last.
 //
-// Server keys are read from the server environment only. No key ever
-// reaches the browser. If an environment variable is empty, that step is
-// skipped quietly. If every step fails, the user sees one short message.
+// Replies are streamed so a working service answers fast and a dead route is
+// dropped quickly. Every step retries once on a fast failure (network error,
+// busy reply, empty answer) and moves on at once if a stream stalls. Server keys are read
+// from the server environment only. No key ever reaches the browser. If an
+// environment variable is empty, that step is skipped quietly. If every step
+// fails, the user sees one short message and can tap "Try again".
 
 export const AI_ENGINE_NAME = 'IntelliSheet-AI';
 export const AI_BUSY_MESSAGE = 'IntelliSheet-AI is busy right now. Try again in a moment.';
@@ -20,7 +23,7 @@ const FIRST_MODEL = 'free-ai';
 const SECOND_BASE = 'https://ai-gateway.' + ['kilo','.ai/api/v1'].join('');
 const SECOND_MODEL = 'kilo-auto/free';
 const LAST_URL = 'https://text.' + ['polli','nations','.ai/'].join('') + ['op','en','ai'].join('');
-const LAST_MODEL = ['op','en','ai'].join('');
+const LAST_MODEL = ['gpt','-oss'].join('');
 
 const USAGE_KEY = 'intellisheet_ai_usage_v1';
 
@@ -120,23 +123,17 @@ export function aiFairState(): { minuteCount: number; dayCount: number; slowMs: 
 
 // --- Small helpers -----------------------------------------------------------
 
-function parseRetryAfter(res: Response): number {
-  const h = res.headers.get('Retry-After');
-  if (!h) return 0;
-  const secs = Number(h);
-  if (!Number.isNaN(secs)) return Math.min(120000, Math.max(1000, secs * 1000));
-  const when = Date.parse(h);
-  if (!Number.isNaN(when)) return Math.min(120000, Math.max(1000, when - Date.now()));
-  return 0;
-}
-
 class StepError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  stalled: boolean;
+  constructor(message: string, status: number, stalled = false) {
     super(message);
     this.status = status;
+    this.stalled = stalled;
   }
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function callChatJson(
   url: string,
@@ -149,65 +146,156 @@ async function callChatJson(
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
   messages.push({ role: 'user', content: prompt });
 
+  // Ask for a streamed reply. A live stream shows that the service is working
+  // and lets us spot a stalled connection quickly. One idle timer restarts on
+  // every chunk; one overall timer caps the whole wait. If either fires, the
+  // request is aborted and the chain moves on.
+  const IDLE_MS = 18000;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  let res: Response;
+  let abortReason: 'idle' | 'total' | '' = '';
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const totalTimer = setTimeout(() => { abortReason = 'total'; ctrl.abort(); }, timeoutMs);
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { abortReason = 'idle'; ctrl.abort(); }, IDLE_MS);
+  };
+  armIdle();
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: ctrl.signal,
-      body: JSON.stringify({ model, messages, stream: false }),
-    });
-  } catch (e: any) {
-    clearTimeout(timer);
-    throw new StepError(e?.name === 'AbortError' ? 'Timed out' : 'Network error', 0);
-  }
-  clearTimeout(timer);
-
-  if (!res.ok) {
-    const bodyText = await res.text().catch(() => '');
-    let detail = '';
+    let res: Response;
     try {
-      const j = JSON.parse(bodyText);
-      detail = j?.error?.message || j?.error || j?.message || '';
-    } catch { detail = bodyText.slice(0, 160); }
-    throw new StepError(detail || `HTTP ${res.status}`, res.status);
-  }
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({ model, messages, stream: true }),
+      });
+    } catch (e: any) {
+      if (e?.name === 'AbortError') throw new StepError('Timed out', 0, true);
+      throw new StepError('Network error', 0);
+    }
 
-  const data = await res.json().catch(() => null);
-  const text = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-  if (typeof text !== 'string' || !text.trim()) throw new StepError('Empty answer', 502);
-  return text;
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => '');
+      let detail = '';
+      try {
+        const j = JSON.parse(bodyText);
+        detail = j?.error?.message || j?.error || j?.message || '';
+      } catch { detail = bodyText.slice(0, 160); }
+      throw new StepError(detail || `HTTP ${res.status}`, res.status);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const reader = res.body?.getReader?.();
+    // Some services ignore stream:true and send one plain JSON body.
+    if (!reader || contentType.includes('application/json')) {
+      let data: any = null;
+      try {
+        data = await res.json();
+      } catch (e: any) {
+        if (e?.name === 'AbortError' || abortReason) throw new StepError('Timed out', 0, true);
+        throw new StepError('Bad reply', 502);
+      }
+      const text = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+      if (typeof text !== 'string' || !text.trim()) throw new StepError('Empty answer', 502);
+      return text;
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let out = '';
+    let done = false;
+    const eatLine = (raw: string) => {
+      const line = raw.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      try {
+        const j = JSON.parse(payload);
+        const choice = j?.choices?.[0];
+        const piece = choice?.delta?.content ?? choice?.message?.content ?? choice?.text ?? '';
+        if (typeof piece === 'string') out += piece;
+        if (choice?.finish_reason) done = true;
+      } catch { /* ignore keep-alive or partial line */ }
+    };
+    try {
+      while (!done) {
+        const { value, done: eof } = await reader.read();
+        if (eof) break;
+        armIdle();
+        buffer += decoder.decode(value, { stream: true });
+        let nl = buffer.indexOf('\n');
+        while (nl >= 0) {
+          eatLine(buffer.slice(0, nl));
+          buffer = buffer.slice(nl + 1);
+          nl = buffer.indexOf('\n');
+        }
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || abortReason) throw new StepError('Timed out', 0, true);
+      throw new StepError('Network error', 0);
+    }
+    if (buffer.trim()) eatLine(buffer);
+    if (!out.trim()) throw new StepError('Empty answer', 502);
+    return out;
+  } finally {
+    clearTimeout(totalTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+  }
 }
 
-// Step 2 and 3 go through our server. The server picks the next ready key,
-// cools a busy key down, and moves to the next key. The browser never sees
-// a key or a service name. A 404 from the server means that step has no
-// keys set, so the browser moves on quietly.
-async function callViaServer(prompt: string, systemInstruction: string | undefined): Promise<string> {
-  let res: Response;
+// The server step goes through our own /api/ai. The server picks the next
+// ready key, cools a busy key down, and moves to the next key. The browser
+// never sees a key or a service name. A 404 from the server means that step
+// has no keys set, so the browser moves on quietly.
+async function callViaServer(prompt: string, systemInstruction: string | undefined, timeoutMs: number): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    res = await fetch('/api/ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, systemInstruction }),
-    });
-  } catch {
-    throw new StepError('Network error', 0);
+    let res: Response;
+    try {
+      res = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({ prompt, systemInstruction }),
+      });
+    } catch (e: any) {
+      throw new StepError(e?.name === 'AbortError' ? 'Timed out' : 'Network error', 0);
+    }
+    let data: any = {};
+    try {
+      data = await res.json();
+    } catch (e: any) {
+      if (e?.name === 'AbortError') throw new StepError('Timed out', 0);
+      data = {};
+    }
+    if (!res.ok) {
+      if (res.status === 404) throw new StepError('Skipped', 404);
+      throw new StepError(data?.error || `HTTP ${res.status}`, res.status);
+    }
+    if (!data?.text) throw new StepError('Empty answer', 502);
+    return String(data.text);
+  } finally {
+    clearTimeout(timer);
   }
-  const data = await res.json().catch(() => ({}) as any);
-  if (!res.ok) throw new StepError(data?.error || `HTTP ${res.status}`, res.status);
-  if (!data?.text) throw new StepError('Empty answer', 502);
-  return data.text as string;
 }
 
 export interface GenerateResult {
   text: string;
 }
 
-// Try the four steps in order. The first answer wins. Search is not used by
-// this engine, so the useSearch flag is accepted and ignored.
+interface ChainStep {
+  id: string;
+  run: () => Promise<string>;
+  timeoutMs: number;
+  attempts: number;
+}
+
+// Try the four steps in order. Each step gets an automatic retry on a fast
+// failure (busy reply, server error, bad or empty answer). If a step stalls
+// until its timeout, the chain moves straight to the next step so the user
+// does not wait twice for the same dead route. The first real answer wins.
+// Search is not used by this engine, so useSearch is accepted and ignored.
 export async function generateWithProviders(
   prompt: string,
   systemInstruction?: string,
@@ -226,19 +314,34 @@ export async function generateWithProviders(
   //   2. Second browser-direct keyless step
   //   3. Server step with pooled keys
   //   4. Last browser-direct keyless step (slow)
-  const chain: { id: string; run: () => Promise<string>; timeoutMs: number }[] = [
-    { id: 'apisfreellm', run: () => callChatJson(`${FIRST_BASE}/chat/completions`, FIRST_MODEL, prompt, systemInstruction, 90000), timeoutMs: 90000 },
-    { id: 'browser2', run: () => callChatJson(`${SECOND_BASE}/chat/completions`, SECOND_MODEL, prompt, systemInstruction, 60000), timeoutMs: 60000 },
-    { id: 'server', run: () => callViaServer(prompt, systemInstruction), timeoutMs: 90000 },
-    { id: 'pollinations', run: () => callChatJson(LAST_URL, LAST_MODEL, prompt, systemInstruction, 60000), timeoutMs: 60000 },
+  const chain: ChainStep[] = [
+    { id: 'apisfreellm', attempts: 2, timeoutMs: 110000, run: () => callChatJson(`${FIRST_BASE}/chat/completions`, FIRST_MODEL, prompt, systemInstruction, 110000) },
+    { id: 'browser2', attempts: 2, timeoutMs: 55000, run: () => callChatJson(`${SECOND_BASE}/chat/completions`, SECOND_MODEL, prompt, systemInstruction, 55000) },
+    { id: 'server', attempts: 2, timeoutMs: 55000, run: () => callViaServer(prompt, systemInstruction, 55000) },
+    { id: 'pollinations', attempts: 2, timeoutMs: 55000, run: () => callChatJson(LAST_URL, LAST_MODEL, prompt, systemInstruction, 55000) },
   ];
 
   for (const step of chain) {
-    try {
-      const text = await step.run();
-      recordFair('works');
-      return { text };
-    } catch (e) { errors.push(e); }
+    for (let attempt = 0; attempt < step.attempts; attempt++) {
+      const startedAt = Date.now();
+      try {
+        const text = await step.run();
+        if (text && text.trim()) {
+          recordFair('works');
+          return { text };
+        }
+        throw new StepError('Empty answer', 502);
+      } catch (e: any) {
+        errors.push(e);
+        // A step with no server keys is skipped at once, with no retry.
+        if (e?.status === 404) break;
+        // A stall used the whole timeout; go to the next step instead of
+        // making the user wait the same timeout a second time.
+        const stalled = !!e?.stalled || (e?.status === 0 && Date.now() - startedAt >= step.timeoutMs - 1500);
+        if (stalled) break;
+        if (attempt + 1 < step.attempts) await sleep(700 * (attempt + 1));
+      }
+    }
   }
 
   recordFair('busy');

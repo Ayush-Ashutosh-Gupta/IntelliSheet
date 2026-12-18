@@ -1,10 +1,12 @@
-// Server core for IntelliSheet-AI steps 2 and 3.
+// Server core for the IntelliSheet-AI server step.
 //
-// Each step has up to 5 keys, read from the environment as a comma-separated
-// list. Keys are used in turn. When a key answers 429 or 500, that key cools
-// down for the time the answer asks for, or 60 seconds by default. The same
-// key is never used twice in a row. Cooldowns live in memory on the server.
-// If an environment variable is empty, that step is skipped quietly.
+// The pooled step has up to 5 keys, read from the environment as a
+// comma-separated list (or numbered 1 to 5). Keys are used in turn. When a
+// key answers 429 or 500, that key cools down for the time the answer asks
+// for, or 60 seconds by default. A timeout, network error or empty answer is
+// retried once on the same key, then that key cools down briefly and the
+// next key is tried. The same key is never used twice in a row. Cooldowns
+// live in memory on the server. If no keys are set, this step is skipped.
 
 export interface KeyPool {
   name: string;
@@ -15,6 +17,7 @@ export interface KeyPool {
   nextIndex: number;
   defaultCooldownMs: number;
   timeoutMs: number;
+  deadLineMs: number;
 }
 
 export function parseKeys(raw: string | undefined): string[] {
@@ -31,7 +34,8 @@ export function makePool(name: string, base: string, model: string, keys: string
     cooldownUntil: keys.map(() => 0),
     nextIndex: 0,
     defaultCooldownMs,
-    timeoutMs: 90000,
+    timeoutMs: 40000,
+    deadLineMs: 55000,
   };
 }
 
@@ -77,9 +81,13 @@ export interface StepResult {
   triedKeys: number[];
 }
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // Try this pool's keys in turn. Stops at the first answer. A 429 or 500
-// cools that key down and moves to the next key. Other errors also move to
-// the next key, once each. Never tries the same key twice in a row.
+// cools that key down and moves to the next key. A stall, timeout, network
+// error or empty answer gets one retry on the same key, then that key cools
+// down briefly and the next key is tried. The whole call stays under
+// deadLineMs so the browser gets an answer instead of waiting forever.
 export async function tryPool(
   pool: KeyPool,
   prompt: string,
@@ -95,74 +103,111 @@ export async function tryPool(
   if (systemInstruction) messages.push({ role: 'system', content: String(systemInstruction) });
   messages.push({ role: 'user', content: prompt });
   const url = pool.base.endsWith('/chat/completions') ? pool.base : `${pool.base}/chat/completions`;
+  const deadline = Date.now() + (pool.deadLineMs || 55000);
 
   let lastKey = -1;
   let lastStatus = 0;
   let lastDetail = 'busy';
 
-  for (let attempt = 0; attempt < pool.keys.length; attempt++) {
+  for (let attempt = 0; attempt < pool.keys.length * 2; attempt++) {
+    if (Date.now() >= deadline) {
+      lastStatus = lastStatus || 0;
+      lastDetail = 'timeout';
+      break;
+    }
     const now = Date.now();
     const idx = pickKey(pool, lastKey, now);
     if (idx < 0) {
-      lastStatus = 429;
-      lastDetail = 'all keys cooling down';
+      lastStatus = lastStatus || 429;
+      lastDetail = lastDetail === 'busy' ? 'all keys cooling down' : lastDetail;
       break;
     }
     lastKey = idx;
-    triedKeys.push(idx);
+    if (!triedKeys.includes(idx)) triedKeys.push(idx);
     pool.nextIndex = (idx + 1) % pool.keys.length;
 
-    let res: Response;
-    try {
-      res = await fetchFn(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${pool.keys[idx]}`,
-        },
-        body: JSON.stringify({ model: pool.model, messages, stream: false }),
-        signal: AbortSignal.timeout(pool.timeoutMs),
-      });
-    } catch (e: any) {
-      coolKey(pool, idx, 0);
-      lastStatus = 0;
-      lastDetail = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network error';
-      continue;
-    }
+    // One retry on the same key for stalls, timeouts, network errors and
+    // empty answers. Rate limits and server errors move straight to cooldown.
+    for (let keyAttempt = 0; keyAttempt < 2; keyAttempt++) {
+      if (Date.now() >= deadline) break;
+      const remaining = deadline - Date.now();
+      const perTry = Math.max(5000, Math.min(pool.timeoutMs, remaining));
 
-    const text = await res.text().catch(() => '');
-    let data: any = null;
-    try { data = JSON.parse(text); } catch {}
-
-    if (!res.ok) {
-      const detail = data?.error?.message || data?.error || text.slice(0, 200) || `HTTP ${res.status}`;
-      lastStatus = res.status;
-      lastDetail = String(detail);
-      if (res.status === 429 || res.status >= 500) {
-        coolKey(pool, idx, parseRetryAfterMs(res.headers));
-      } else {
-        // Bad key or bad request: cool this key briefly and try the next.
-        coolKey(pool, idx, pool.defaultCooldownMs);
+      let res: Response;
+      try {
+        res = await fetchFn(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pool.keys[idx]}`,
+          },
+          body: JSON.stringify({ model: pool.model, messages, stream: false }),
+          signal: AbortSignal.timeout(perTry),
+        });
+      } catch (e: any) {
+        const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+        lastStatus = 0;
+        lastDetail = isTimeout ? 'timeout' : 'network error';
+        if (keyAttempt === 0) {
+          await wait(500);
+          continue;
+        }
+        coolKey(pool, idx, 10000);
+        break;
       }
-      continue;
-    }
 
-    const answer = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-    if (typeof answer !== 'string' || !answer.trim()) {
-      coolKey(pool, idx, pool.defaultCooldownMs);
-      lastStatus = 502;
-      lastDetail = 'empty answer';
-      continue;
+      let text = '';
+      try {
+        text = await res.text();
+      } catch (e: any) {
+        const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+        lastStatus = 0;
+        lastDetail = isTimeout ? 'timeout' : 'network error';
+        if (keyAttempt === 0) {
+          await wait(500);
+          continue;
+        }
+        coolKey(pool, idx, 10000);
+        break;
+      }
+
+      let data: any = null;
+      try { data = JSON.parse(text); } catch {}
+
+      if (!res.ok) {
+        const detail = data?.error?.message || data?.error || text.slice(0, 200) || `HTTP ${res.status}`;
+        lastStatus = res.status;
+        lastDetail = String(detail);
+        if (res.status === 429 || res.status >= 500) {
+          coolKey(pool, idx, parseRetryAfterMs(res.headers));
+        } else {
+          // Bad key or bad request: cool this key and try the next.
+          coolKey(pool, idx, pool.defaultCooldownMs);
+        }
+        break;
+      }
+
+      const answer = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+      if (typeof answer !== 'string' || !answer.trim()) {
+        lastStatus = 502;
+        lastDetail = 'empty answer';
+        if (keyAttempt === 0) {
+          await wait(400);
+          continue;
+        }
+        coolKey(pool, idx, 10000);
+        break;
+      }
+      pool.cooldownUntil[idx] = 0;
+      return { ok: true, text: answer, status: 200, detail: '', triedKeys };
     }
-    pool.cooldownUntil[idx] = 0;
-    return { ok: true, text: answer, status: 200, detail: '', triedKeys };
   }
 
   return { ok: false, status: lastStatus || 429, detail: lastDetail, triedKeys };
 }
 
-// Read numbered server keys in order (1 to 5) plus the joined list key.
-// Blank or missing entries are skipped. Order is kept.
+// Read numbered server keys in order (1 to 5). Blank or missing entries are
+// skipped. Order is kept.
 export function numberedKeys(env: Record<string, string | undefined>, prefix: string): string[] {
   const out: string[] = [];
   for (let i = 1; i <= 5; i++) {
@@ -172,20 +217,16 @@ export function numberedKeys(env: Record<string, string | undefined>, prefix: st
   return out;
 }
 
-// Read both server pools from the environment. Empty means that step is off.
+// Read the server pool from the environment. Empty means that step is off.
+// Numbered keys (UnoRouter_1..5), joined UNOROUTER_KEYS and UNOROUTER_KEYS_1..5
+// are all accepted, in that order, up to 5 keys.
 export function poolsFromEnv(env: Record<string, string | undefined>): KeyPool[] {
   const pools: KeyPool[] = [];
-  const liteKeys = [...numberedKeys(env, 'LiteRouter'), ...parseKeys(env.LITEROUTER_KEYS)].slice(0, 5);
-  if (liteKeys.length > 0) {
-    pools.push(makePool(
-      'step2',
-      'https://api.literouter.com/v1',
-      (env.LITEROUTER_MODEL || ['dee','pseek-flash:free'].join('')).trim(),
-      liteKeys,
-      60000,
-    ));
-  }
-  const unoKeys = parseKeys(env.UNOROUTER_KEYS);
+  const unoKeys = [
+    ...numberedKeys(env, 'UnoRouter'),
+    ...parseKeys(env.UNOROUTER_KEYS),
+    ...numberedKeys(env, 'UNOROUTER'),
+  ].filter((k, i, arr) => arr.indexOf(k) === i).slice(0, 5);
   if (unoKeys.length > 0) {
     pools.push(makePool(
       'step3',

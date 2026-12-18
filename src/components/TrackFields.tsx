@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  BRANCHES,
+  EXAM_SUGGESTIONS,
   INSTITUTE_SUGGESTIONS,
   SCHOOL_BOARDS,
   SCHOOL_GRADES,
@@ -30,8 +30,12 @@ interface TrackFieldsProps {
 
 const COUNTRIES = ['India', 'USA', 'UK', 'Canada', 'Australia', 'Singapore', 'UAE'];
 
+const isSeniorGrade = (year: string) =>
+  /grade\s*(11|12)\b|class\s*(11|12)\b|\b(xi|xii)\b/i.test(year || '');
+
 /**
- * The three levels of the student track, used by the boot setup and settings.
+ * Free-text student track fields, used by the boot setup and settings.
+ * Every field accepts any value; suggestions only help typing.
  */
 export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPrefix = 'track' }) => {
   const update = (patch: Partial<TrackFieldsValue>) => onChange({ ...value, ...patch });
@@ -55,12 +59,25 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
 
   const setProgramme = (programme: string) => {
     const branchList = branchesFor(programme);
-    onChange({
-      ...value,
-      programme,
-      branch: branchList.length ? value.branch || branchList[0] : '',
-      specialisation: branchList.length ? (value.specialisation || specialisationsFor(value.branch || branchList[0])[0] || '') : '',
-    });
+    if (branchList.length > 0) {
+      if (!value.branch || !branchList.includes(value.branch)) {
+        const firstBranch = branchList[0];
+        update({
+          programme,
+          branch: firstBranch,
+          specialisation: specialisationsFor(firstBranch)[0] || '',
+        });
+        return;
+      }
+      update({ programme });
+      return;
+    }
+    // A known non-branch programme (BSc, MBA, NEET...) has no engineering branch.
+    if (UNIVERSITY_PROGRAMMES.includes(programme)) {
+      update({ programme, branch: '', specialisation: '' });
+      return;
+    }
+    update({ programme });
   };
 
   const setBranch = (branch: string) => {
@@ -70,6 +87,8 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
 
   const branches = branchesFor(value.programme);
   const specialisations = specialisationsFor(value.branch);
+  const seniorGrade = isSeniorGrade(value.year);
+  const streamValue = SCHOOL_STREAMS.includes(value.stream) ? value.stream : SCHOOL_STREAMS[0];
 
   return (
     <div className="space-y-6">
@@ -79,7 +98,7 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
           <div className="flex gap-2 p-1 rounded-2xl glass-soft">
             {[
               { id: 'school', label: 'School (6-12)' },
-              { id: 'university', label: 'University' },
+              { id: 'university', label: 'University / Exam' },
             ].map((option) => (
               <button
                 key={option.id}
@@ -110,7 +129,7 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
       </div>
 
       <div className="space-y-2">
-        <label className="field-label" htmlFor={`${idPrefix}-institute`}>Institute name</label>
+        <label className="field-label" htmlFor={`${idPrefix}-institute`}>Board / University / Institute</label>
         <input
           id={`${idPrefix}-institute`}
           list={`${idPrefix}-institutes`}
@@ -118,7 +137,7 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
           value={value.institute}
           onChange={(e) => update({ institute: e.target.value })}
           className="theme-input"
-          placeholder="Start typing your school, board, university or college"
+          placeholder="e.g. CBSE, Anna University, Delhi University, IIT Madras, UPSC"
         />
         <datalist id={`${idPrefix}-institutes`}>
           {INSTITUTE_SUGGESTIONS.map((name) => (
@@ -126,31 +145,56 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
           ))}
         </datalist>
         <p className="text-[11px] theme-subtext">
-          Pick a suggestion or type any name. The AI uses it to match the real syllabus.
+          Type any board, university, college or exam. The app searches the web for the official syllabus pages and builds your syllabus from them.
         </p>
       </div>
 
       {value.level === 'school' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
           <div className="space-y-2">
-            <label className="field-label">Grade</label>
-            <select value={value.year} onChange={(e) => update({ year: e.target.value })} className="theme-input">
-              {SCHOOL_GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
-            </select>
+            <label className="field-label" htmlFor={`${idPrefix}-board`}>Board</label>
+            <input
+              id={`${idPrefix}-board`}
+              list={`${idPrefix}-boards`}
+              type="text"
+              value={value.programme}
+              onChange={(e) => update({ programme: e.target.value })}
+              className="theme-input"
+              placeholder="e.g. CBSE, ICSE, State Board, IB"
+            />
+            <datalist id={`${idPrefix}-boards`}>
+              {SCHOOL_BOARDS.map((b) => (
+                <option key={b} value={b} />
+              ))}
+            </datalist>
           </div>
 
           <div className="space-y-2">
-            <label className="field-label">Board</label>
-            <select value={value.programme} onChange={(e) => update({ programme: e.target.value })} className="theme-input">
-              {SCHOOL_BOARDS.map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
+            <label className="field-label" htmlFor={`${idPrefix}-grade`}>Grade</label>
+            <input
+              id={`${idPrefix}-grade`}
+              list={`${idPrefix}-grades`}
+              type="text"
+              value={value.year}
+              onChange={(e) => update({ year: e.target.value })}
+              className="theme-input"
+              placeholder="e.g. Grade 10, Class 12"
+            />
+            <datalist id={`${idPrefix}-grades`}>
+              {SCHOOL_GRADES.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
           </div>
 
-          {(value.year === 'Grade 11' || value.year === 'Grade 12') && (
+          {seniorGrade && (
             <div className="space-y-2 sm:col-span-2">
               <label className="field-label">Stream</label>
-              <select value={value.stream || SCHOOL_STREAMS[0]} onChange={(e) => update({ stream: e.target.value })} className="theme-input">
+              <select value={streamValue} onChange={(e) => update({ stream: e.target.value })} className="theme-input">
                 {SCHOOL_STREAMS.map((s) => <option key={s} value={s}>{s}</option>)}
+                {value.stream && !SCHOOL_STREAMS.includes(value.stream) && (
+                  <option value={value.stream}>{value.stream}</option>
+                )}
               </select>
             </div>
           )}
@@ -158,40 +202,66 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
           <div className="space-y-2">
-            <label className="field-label">Programme</label>
-            <select value={value.programme} onChange={(e) => setProgramme(e.target.value)} className="theme-input">
-              {UNIVERSITY_PROGRAMMES.map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
+            <label className="field-label" htmlFor={`${idPrefix}-programme`}>Degree / Course / Exam</label>
             <input
+              id={`${idPrefix}-programme`}
+              list={`${idPrefix}-programmes`}
               type="text"
-              value={UNIVERSITY_PROGRAMMES.includes(value.programme) ? '' : value.programme}
-              onChange={(e) => update({ programme: e.target.value })}
-              className="theme-input mt-2"
-              placeholder="Other programme (type here)"
+              value={value.programme}
+              onChange={(e) => setProgramme(e.target.value)}
+              className="theme-input"
+              placeholder="e.g. BTech, MBBS, BSc Nursing, JEE Main, NEET"
             />
+            <datalist id={`${idPrefix}-programmes`}>
+              {[...UNIVERSITY_PROGRAMMES, ...EXAM_SUGGESTIONS].map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
           </div>
 
           <div className="space-y-2">
-            <label className="field-label">Year / Semester</label>
-            <select value={value.year} onChange={(e) => update({ year: e.target.value })} className="theme-input">
-              {UNIVERSITY_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
-            </select>
+            <label className="field-label" htmlFor={`${idPrefix}-year`}>Year / Semester</label>
+            <input
+              id={`${idPrefix}-year`}
+              list={`${idPrefix}-years`}
+              type="text"
+              value={value.year}
+              onChange={(e) => update({ year: e.target.value })}
+              className="theme-input"
+              placeholder="e.g. Semester 5, Year 2, 2026 attempt"
+            />
+            <datalist id={`${idPrefix}-years`}>
+              {UNIVERSITY_YEARS.map((y) => (
+                <option key={y} value={y} />
+              ))}
+            </datalist>
           </div>
 
-          {branches.length > 0 && (
-            <div className="space-y-2">
-              <label className="field-label">Branch</label>
-              <select value={value.branch || branches[0]} onChange={(e) => setBranch(e.target.value)} className="theme-input">
-                {branches.map((b) => <option key={b} value={b}>{b}</option>)}
-              </select>
-            </div>
-          )}
+          <div className="space-y-2">
+            <label className="field-label" htmlFor={`${idPrefix}-branch`}>Branch / Subject</label>
+            <input
+              id={`${idPrefix}-branch`}
+              list={`${idPrefix}-branches`}
+              type="text"
+              value={value.branch}
+              onChange={(e) => setBranch(e.target.value)}
+              className="theme-input"
+              placeholder="e.g. CSE, Mechanical, General"
+            />
+            {branches.length > 0 && (
+              <datalist id={`${idPrefix}-branches`}>
+                {branches.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+            )}
+          </div>
 
           {specialisations.length > 0 && (
             <div className="space-y-2">
               <label className="field-label">Specialisation</label>
               <select
-                value={value.specialisation || specialisations[0]}
+                value={specialisations.includes(value.specialisation) ? value.specialisation : specialisations[0]}
                 onChange={(e) => update({ specialisation: e.target.value })}
                 className="theme-input"
               >
@@ -199,8 +269,6 @@ export const TrackFields: React.FC<TrackFieldsProps> = ({ value, onChange, idPre
               </select>
             </div>
           )}
-
-          {branches.length > 0 && !BRANCHES[value.programme] && null}
         </div>
       )}
     </div>

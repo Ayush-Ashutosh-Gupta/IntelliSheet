@@ -50,6 +50,17 @@ export const UNIVERSITY_PROGRAMMES = [
   'MBBS',
 ];
 
+/** Exam suggestions for the free-text course/programme field. */
+export const EXAM_SUGGESTIONS = [
+  'JEE Main',
+  'JEE Advanced',
+  'NEET',
+  'CUET',
+  'GATE',
+  'CAT',
+  'UPSC Civil Services',
+];
+
 /** Programmes that use engineering branches. */
 const BRANCH_PROGRAMMES = ['BTech', 'BE'];
 
@@ -437,6 +448,20 @@ export function migratePreferences(raw: any) {
   if (!prefs.year) prefs.year = isUniversity ? 'Semester 1' : grade;
   if (!prefs.institute) prefs.institute = prefs.board === 'CBSE' ? 'CBSE Board' : '';
 
+  // Keep only real web sources for the saved syllabus, capped to a short list.
+  if (Array.isArray(prefs.syllabusSources)) {
+    prefs.syllabusSources = prefs.syllabusSources
+      .map((s: any) => ({
+        title: String(s?.title || s?.url || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+        url: String(s?.url || '').trim(),
+      }))
+      .filter((s: { url: string }) => /^https?:\/\//i.test(s.url))
+      .slice(0, 8);
+  } else {
+    prefs.syllabusSources = [];
+  }
+  if (prefs.syllabusMode !== 'web' && prefs.syllabusMode !== 'outline') delete prefs.syllabusMode;
+
   if (prefs.level === 'university') {
     const legacyBoard: string = prefs.board || 'CSE';
     const map: Record<string, { programme: string; branch: string; specialisation: string }> = {
@@ -471,6 +496,8 @@ export function migratePreferences(raw: any) {
       country: prefs.country || 'India',
     });
     prefs.syllabusSource = 'default';
+    prefs.syllabusSources = [];
+    delete prefs.syllabusMode;
   }
 
   return prefs;
