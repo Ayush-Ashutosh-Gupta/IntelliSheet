@@ -7,7 +7,7 @@ IntelliSheet is a web app built for students. It matches a syllabus to a level, 
 ## Features
 
 - **AI study notes** - structured notes and chapter summaries generated from a topic or a syllabus.
-- **Syllabus matching** - pick a level, institute, country and board; the app builds a matching syllabus with a built-in fallback.
+- **Universal syllabus finder** - enter any board, university, course, degree, branch, semester or exam; the app searches the web for official syllabus pages, reads the real pages, builds the topics and shows the source links it used. If nothing is found online, it falls back to a clearly marked general outline. Preset boards and universities are offered as quick examples.
 - **Tests and practice** - mock test generation, practice sessions with instant feedback, and solutions.
 - **Formula sheets** - quick revision sheets per chapter.
 - **Physics Playground** - 30 interactive experiments: lever, pendulum, thermodynamics, pulley, inclined plane, buoyancy, reflection and refraction, shadow and eclipse, magnet and iron, ballistics, orbital motion, oscillator, collisions, string waves, wave optics, fluid dynamics, electrostatics, RLC circuits, Doppler effect, RC circuits, photoelectric effect, Lorentz force, black hole lensing, Coriolis deflection, nuclear decay, heat conduction, Michelson interferometer, quantum well, cyclotron, and gyroscope.
@@ -37,7 +37,9 @@ IntelliSheet/
     App.tsx                 Main app and module routing
     main.tsx                Entry point
     providers.ts            AI engine wrapper (IntelliSheet-AI)
-    ai-server-core.ts       Pooled key logic for the server steps
+    ai-server-core.ts       Pooled key logic for the server step
+    syllabus-web.ts         Universal online syllabus finder
+    web-tools.ts            Server-side web search and page reader
     components/
       PhysicsPlayground.tsx
       AtomicPlayground.tsx
@@ -64,10 +66,9 @@ IntelliSheet/
 
 2. Create a `.env` file in the project root. Set the variables by name only:
 
-   - `LiteRouter_1` ... `LiteRouter_5` - pooled keys for the second step.
-   - `LITEROUTER_BASE_URL` - base URL for that step.
-   - `LITEROUTER_KEYS` and `UNOROUTER_KEYS` - optional comma lists of keys.
-   - `LITEROUTER_MODEL` and `UNOROUTER_MODEL` - optional model names for those steps.
+   - `UNOROUTER_KEYS` - comma-separated list of pooled keys for the server step.
+   - `UnoRouter_1` ... `UnoRouter_5` - optional numbered keys for the same step (tried in order).
+   - `UNOROUTER_MODEL` - optional model name override for that step.
 
    Keys stay on the server. They never reach the browser.
 
@@ -107,11 +108,11 @@ IntelliSheet/
 The app uses one engine called **IntelliSheet-AI**. The user never sees a provider or model name. Underneath, a request tries four steps in order, and the first answer wins:
 
 1. A keyless browser-direct service (the user's own per-device limit).
-2. The server, with pooled keys for a second service.
-3. The server, with pooled keys for a third service.
+2. A keyless browser-direct gateway.
+3. The server, with pooled keys.
 4. A keyless browser-direct service that is slower, so it comes last.
 
-Server keys are read from the server environment only. If a variable is empty, that step is skipped quietly. If every step fails, the user sees one short message.
+Each step retries once on a stall, timeout, network error, busy reply or empty answer before the chain moves on. Server keys are read from the server environment only. If a variable is empty, that step is skipped quietly. If every step fails, the user sees one short message with a retry button.
 
 A per-device fair-use counter limits requests per minute and per day, so one user cannot use up the shared pool for everyone else.
 

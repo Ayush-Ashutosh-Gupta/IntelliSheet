@@ -1,25 +1,42 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, RefreshCw, Sparkles, Trash2, AlertTriangle, BookOpen } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ExternalLink, Globe, Plus, RefreshCcw, RefreshCw, Sparkles, Trash2, AlertTriangle, BookOpen } from 'lucide-react';
 import type { SyllabusSubject, Track } from '../syllabus';
 import { trackSummary } from '../syllabus';
+import type { SyllabusBuildResult, SyllabusSource } from '../syllabus-web';
 
 interface SyllabusStudioProps {
   track: Track;
   syllabus: SyllabusSubject[];
   source: 'default' | 'ai' | 'edited';
-  onChange: (subjects: SyllabusSubject[], source: 'default' | 'ai' | 'edited') => void;
-  onBuildAI: () => Promise<SyllabusSubject[]>;
+  sources?: SyllabusSource[];
+  mode?: 'web' | 'outline';
+  onChange: (
+    subjects: SyllabusSubject[],
+    source: 'default' | 'ai' | 'edited',
+    meta?: { sources: SyllabusSource[]; mode?: 'web' | 'outline' },
+  ) => void;
+  onBuildAI: (onStage?: (stage: string) => void) => Promise<SyllabusBuildResult>;
   onReset: () => void;
 }
 
 const makeId = () => `subj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus, source, onChange, onBuildAI, onReset }) => {
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+};
+
+export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus, source, sources = [], mode, onChange, onBuildAI, onReset }) => {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [stage, setStage] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const change = (next: SyllabusSubject[], nextSource: 'default' | 'ai' | 'edited' = 'edited') => onChange(next, nextSource);
+  const change = (next: SyllabusSubject[], nextSource: 'default' | 'ai' | 'edited' = 'edited') =>
+    onChange(next, nextSource, { sources, mode });
 
   const toggleOpen = (id: string) => {
     setOpenIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -75,23 +92,35 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
   const buildWithAI = async () => {
     setLoading(true);
     setError(null);
+    setStage('Searching the web for official syllabus pages…');
     try {
-      const built = await onBuildAI();
-      if (!built || built.length === 0) throw new Error('The AI returned an empty syllabus. Please try again.');
+      const built = await onBuildAI((next) => setStage(next));
+      if (!built || !Array.isArray(built.subjects) || built.subjects.length === 0) {
+        throw new Error('The AI returned an empty syllabus. Please try again.');
+      }
       onChange(
-        built.map((s, index) => ({ id: s.id || `ai-${index}-${Date.now()}`, name: s.name, chapters: s.chapters || [] })),
+        built.subjects.map((s, index) => ({ id: s.id || `ai-${index}-${Date.now()}`, name: s.name, chapters: s.chapters || [] })),
         'ai',
+        { sources: built.sources || [], mode: built.mode === 'outline' ? 'outline' : 'web' },
       );
       setOpenIds([]);
     } catch (e: any) {
       setError(e?.message || 'Could not build the syllabus. Please try again.');
     } finally {
       setLoading(false);
+      setStage('');
     }
   };
 
   const chapterTotal = syllabus.reduce((sum, s) => sum + s.chapters.length, 0);
-  const sourceLabel = source === 'ai' ? 'Built by AI' : source === 'edited' ? 'Edited by you' : 'Built-in default';
+  const isOutline = mode === 'outline';
+  const sourceLabel = source === 'default'
+    ? 'Built-in default'
+    : source === 'edited'
+      ? 'Edited by you'
+      : isOutline
+        ? 'General outline · AI'
+        : 'Built from official web sources';
 
   return (
     <div className="space-y-8">
@@ -117,7 +146,7 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
               className="btn-glass btn-primary px-5 py-3 text-sm"
             >
               {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {loading ? 'Building…' : 'Build my syllabus'}
+              {loading ? 'Building…' : (syllabus.length > 0 && (source === 'ai' || source === 'edited') ? 'Find my syllabus again' : 'Build my syllabus')}
             </button>
             <button type="button" onClick={onReset} className="btn-glass btn-secondary px-5 py-3 text-sm">
               <RefreshCw className="w-4 h-4" />
@@ -126,10 +155,63 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
           </div>
         </div>
 
+        {loading && (
+          <div className="alert alert-warn text-xs">
+            <RefreshCw className="w-4 h-4 animate-spin flex-shrink-0" />
+            <span>{stage || 'Working on your syllabus…'}</span>
+          </div>
+        )}
+
         {error && (
           <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm">{error}</p>
+            <p className="text-sm flex-1">{error}</p>
+            <button
+              type="button"
+              onClick={buildWithAI}
+              disabled={loading}
+              className="btn-glass btn-secondary !px-3 !py-1.5 text-xs shrink-0 flex items-center gap-1.5"
+            >
+              <RefreshCcw className="w-3.5 h-3.5" /> Try again
+            </button>
+          </div>
+        )}
+
+        {isOutline && source !== 'default' && (
+          <div className="alert alert-warn text-xs">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+            <span>
+              <strong>General outline.</strong> No official syllabus page was found online for this track, so this is a general outline written by IntelliSheet-AI. Check your board or university website for the exact syllabus.
+            </span>
+          </div>
+        )}
+
+        {sources.length > 0 && source !== 'default' && (
+          <div className="glass-soft rounded-2xl p-4 space-y-2">
+            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-500 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5" /> Source links used
+            </p>
+            <ul className="space-y-1.5">
+              {sources.map((item) => {
+                const host = hostOf(item.url);
+                return (
+                  <li key={item.url}>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="text-xs text-cyan-500 hover:underline break-words inline-flex items-start gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                      <span>
+                        {item.title || host || item.url}
+                        {host && <span className="theme-subtext"> · {host}</span>}
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         )}
 
