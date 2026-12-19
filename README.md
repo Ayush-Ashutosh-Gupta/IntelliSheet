@@ -1,140 +1,256 @@
 # IntelliSheet
 
-> A focused study companion that turns a syllabus into structured notes, practice and tests, with two interactive playgrounds.
+IntelliSheet is a complete study workspace for students. It turns any syllabus, topic or chapter into clear notes, formula sheets, practice questions, mock tests and revision tools. It also includes two interactive 3D playgrounds for physics and atomic structure.
 
-IntelliSheet is a web app built for students. It matches a syllabus to a level, institute, country and board, then builds structured study notes, formula sheets, practice questions and mock tests. It also includes a Physics Playground with 30 experiments and an Atomic Playground with nucleus, shell and quantum-cloud views. Everything is powered by a single AI engine that the user only ever sees as **IntelliSheet-AI**.
+Every AI feature in the app runs through one engine called **IntelliSheet-AI**. The app handles streaming replies, automatic retries and provider failover behind the scenes, so users only see a simple loading state, clear results or a clear error with a retry button.
 
-## Features
+## Who it is for
 
-- **AI study notes** - structured notes and chapter summaries generated from a topic or a syllabus.
-- **Universal syllabus finder** - enter any board, university, course, degree, branch, semester or exam; the app searches the web for official syllabus pages, reads the real pages, builds the topics and shows the source links it used. If nothing is found online, it falls back to a clearly marked general outline. Preset boards and universities are offered as quick examples.
-- **Tests and practice** - mock test generation, practice sessions with instant feedback, and solutions.
-- **Formula sheets** - quick revision sheets per chapter.
-- **Physics Playground** - 30 interactive experiments: lever, pendulum, thermodynamics, pulley, inclined plane, buoyancy, reflection and refraction, shadow and eclipse, magnet and iron, ballistics, orbital motion, oscillator, collisions, string waves, wave optics, fluid dynamics, electrostatics, RLC circuits, Doppler effect, RC circuits, photoelectric effect, Lorentz force, black hole lensing, Coriolis deflection, nuclear decay, heat conduction, Michelson interferometer, quantum well, cyclotron, and gyroscope.
-- **Atomic Playground** - single-atom view with a shaded nucleus and electron shells, a quantum cloud view, and a multi-atom molecule view with bonds and element labels.
-- **Focus tools** - flashcards, a summariser, a video finder, a calculator, and a researcher.
-- **History** - saved notes, tests and material, grouped by topic.
-- **Settings** - AI settings, profile and theme (light and dark).
+- School students preparing for board exams.
+- College and university students working through semesters, branches and specialisations.
+- Competitive exam candidates revising formulas, concepts and practice sets.
+- Teachers and tutors who want ready study material for a course or chapter.
+- Self-learners who want a structured path from syllabus to revision.
+
+## Key features
+
+### AI study notes
+
+- Generate structured notes for any topic, chapter or full subject.
+- Choose the detail level and learning style that fits the student.
+- Competitive notes focus on exam patterns, key facts and common traps.
+- Notes render clean Markdown, tables, code blocks, math and chemical formulas.
+- Formula sheets collect the important formulas and definitions for quick revision.
+
+### Practice, tests and solutions
+
+- Build mock tests with the question types and difficulty you need.
+- Practice mode gives instant feedback and explanations for each answer.
+- Solutions show full worked steps for generated questions.
+- Every generated test or practice set can be saved to History.
+
+### Focus tools
+
+- **Flashcards** for fast recall and spaced revision.
+- **Summariser** to turn long material into short revision notes.
+- **Video finder** to find relevant learning videos for a topic.
+- **Researcher** for deeper, structured topic briefs.
+- **Calculator AI** for step-by-step math and science calculations.
+
+### Universal syllabus finder
+
+IntelliSheet does not limit users to a fixed list of boards or universities.
+
+1. Enter what you study: board, university, exam, degree, branch, semester or year.
+2. The app searches the web for official syllabus pages for that institute and course.
+3. It filters for official domains and reads the real pages, including PDF documents.
+4. It builds the subject and chapter list from the content of those pages.
+5. It shows the source links it used, so every topic can be checked at the source.
+
+If no official syllabus can be found online, the app falls back to a generated syllabus clearly marked as **General outline**. The outline note tells the user to confirm the exact syllabus on their official board or university website. Old preset boards and courses stay available as quick examples, but any board, university, course or exam can be entered.
+
+### Physics Playground
+
+A hands-on lab with 30 experiments, each with real controls, live readouts and 3D or 2D visuals:
+
+lever, pendulum, thermodynamics, pulley, inclined plane, buoyancy, reflection and refraction, shadow and eclipse, magnet and iron, ballistics, orbital motion, oscillator, collisions, string waves, wave optics, fluid dynamics, electrostatics, RLC circuits, Doppler effect, RC circuits, photoelectric effect, Lorentz force, black hole lensing, Coriolis deflection, nuclear decay, heat conduction, Michelson interferometer, quantum well, cyclotron and gyroscope.
+
+- Adjust real parameters such as mass, length, gravity, damping, temperature and voltage.
+- Controls persist per experiment and become a bottom sheet on small screens.
+- The canvas refits on resize, rotation and keyboard changes.
+- Render loops pause when the tab is hidden.
+
+### Atomic Playground
+
+- Single-atom view with a shaded nucleus and correct electron shells.
+- Quantum cloud view for orbital shapes.
+- Molecule view with bonds and element labels.
+- Element picker, guided tour and build mode.
+
+### History and personalisation
+
+- Saved notes, tests, formula sheets and study material grouped by topic.
+- Settings for profile, appearance and AI preferences.
+- Light and dark theme.
+- Phone-first layout with touch-friendly controls.
+
+## The IntelliSheet-AI engine
+
+The app presents one AI identity to users: **IntelliSheet-AI**. Provider and model names are never shown in the interface.
+
+- **Streaming replies:** requests read streamed output as it arrives. A slow start or a long reply no longer causes a premature timeout.
+- **Stall detection:** if a step stops sending data, it is treated as stalled and the next step is tried.
+- **Automatic failover:** a request tries the configured steps in a fixed order and uses the first good answer.
+- **Retry on failure:** short network errors, busy replies, bad replies and empty answers are retried automatically. JSON generators retry the whole generation and validate the result.
+- **Clear loading and error states:** users see what is happening during a request. If all steps fail, one short message appears with a **Try again** action.
+- **Server-side keys:** an optional pooled-key server step is available. Keys stay on the server and never reach the browser. If it is not configured, that step is skipped quietly.
+- **Fair use:** a per-device counter limits requests per minute and per day so shared capacity stays available for everyone.
 
 ## Tech stack
 
-| Layer | Tools |
+| Layer | Technology |
 | --- | --- |
 | Front end | React 19, TypeScript 5.8, Vite 6 |
-| Styling | Tailwind CSS 4 |
-| 3D scenes | Three.js |
+| Styling | Tailwind CSS 4, custom glass UI |
+| 3D and visuals | Three.js |
 | Math and content | mathjs, KaTeX, marked, react-markdown |
-| Motion | motion (Framer Motion) |
+| Motion | motion |
 | Icons | lucide-react |
-| Server | Express 4, tsx, esbuild |
-| Build | Vite build plus esbuild bundle for the server |
+| Server | Express 4, tsx, dotenv |
+| Bundling | Vite for the client, esbuild for the server |
+| Quality | TypeScript strict type-check, physics and math test script |
 
 ## Project structure
 
 ```
 IntelliSheet/
+  index.html                  App shell and metadata
+  server.ts                   Express server, API routes and Vite middleware
+  worker-entry.js             Worker entry point for hosted deployment
+  site-manifest.json          Deployment manifest
+  vite.config.ts              Vite configuration
+  tsconfig.json               TypeScript configuration
+  package.json                Scripts and dependencies
+  .env.example                Empty environment variable template
+  scripts/
+    test-physics-math.ts      Physics and math test suite
   src/
-    App.tsx                 Main app and module routing
-    main.tsx                Entry point
-    providers.ts            AI engine wrapper (IntelliSheet-AI)
-    ai-server-core.ts       Pooled key logic for the server step
-    syllabus-web.ts         Universal online syllabus finder
-    web-tools.ts            Server-side web search and page reader
+    main.tsx                  Browser entry point
+    App.tsx                   Main app, module routing and AI generators
+    providers.ts              IntelliSheet-AI engine with streaming and failover
+    ai-server-core.ts         Optional server key pool
+    syllabus.ts               Syllabus types, presets and helpers
+    syllabus-web.ts           Universal online syllabus pipeline
+    web-tools.ts              Server-side web search and page reader
+    theme.ts                  Theme helpers
+    index.css                 Global styles
     components/
-      PhysicsPlayground.tsx
-      AtomicPlayground.tsx
-      SyllabusStudio.tsx
-      AISettings.tsx
-      ...
-    lib/                    Sizing, visibility and cleanup helpers
-    data/                   Element data
-  server.ts                 Express server and API route
-  worker-entry.js           Cloud worker entry point
-  site-manifest.json        Deploy manifest
-  vite.config.ts
-  package.json
+      AISettings.tsx          AI preference controls
+      AtomicPlayground.tsx    Atomic structure playground
+      PhysicsPlayground.tsx   Physics experiments playground
+      SyllabusStudio.tsx      Syllabus editor, sources and outline label
+      TrackFields.tsx         Universal course and institute form
+      MarkdownRenderer.tsx    Markdown, math and credits renderer
+      ErrorBoundary.tsx       App error boundary
+    lib/
+      three-cleanup.ts        Three.js cleanup helpers
+      use-container-size.ts   Responsive canvas sizing
+      use-page-visible.ts     Tab visibility hook
+    data/
+      elements118.ts          Element data for the Atomic Playground
   LICENSE
 ```
 
 ## Getting started
 
-1. Install dependencies.
+### Prerequisites
 
-   ```sh
-   npm install
-   ```
+- Node.js 20 or newer
+- npm
 
-2. Create a `.env` file in the project root. Set the variables by name only:
+### Install
 
-   - `UNOROUTER_KEYS` - comma-separated list of pooled keys for the server step.
-   - `UnoRouter_1` ... `UnoRouter_5` - optional numbered keys for the same step (tried in order).
-   - `UNOROUTER_MODEL` - optional model name override for that step.
+```sh
+npm install
+```
 
-   Keys stay on the server. They never reach the browser.
+### Environment variables
 
-3. Run the dev server.
+The app works without any keys. The optional server step adds pooled capacity for AI requests. Copy the template and fill only the values you need:
 
-   ```sh
-   npm run dev
-   ```
+```sh
+cp .env.example .env
+```
 
-   The app opens on the local dev port.
+The template lists empty fields for:
 
-4. Build for production.
+- Up to five numbered pooled keys for the optional server step.
+- A comma-separated pooled keys field for the same step.
+- An optional model override for that step.
 
-   ```sh
-   npm run build
-   ```
+Rules for keys:
 
-5. Preview the production build.
+- Keep all values empty in `.env.example`.
+- Put real values only in your local `.env` or in the hosting dashboard.
+- Never commit `.env` and never paste real keys into the README, source files or the browser.
+- Empty fields are skipped quietly. The server reads keys only from the server environment.
+- `.env` is listed in `.gitignore`, so local values stay out of version control.
 
-   ```sh
-   npm run preview
-   ```
+### Run locally
 
-## Scripts
+```sh
+npm run dev
+```
+
+This starts the Express server with Vite middleware on port `3000`. Open `http://localhost:3000`.
+
+## Building and running in production
+
+Build the client:
+
+```sh
+npm run build
+```
+
+Build the server bundle:
+
+```sh
+npm run build:server
+```
+
+Run the production server from the bundled output:
+
+```sh
+NODE_ENV=production npm start
+```
+
+In production mode the server serves the built client from `dist/` and provides the API routes. Set environment variables in the hosting dashboard before deploying. The worker entry point is `worker-entry.js` and the deployment manifest is `site-manifest.json`.
+
+### Scripts
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | Start the dev server with tsx |
-| `npm run build` | Build the client with Vite and bundle the server with esbuild |
-| `npm run start` | Run the built server from `dist/server.cjs` |
-| `npm run preview` | Preview the built client |
+| `npm run dev` | Start the Express dev server with tsx and Vite middleware |
+| `npm run build` | Build the client with Vite into `dist/` |
+| `npm run build:server` | Bundle the server into `dist/server.cjs` with esbuild |
+| `npm start` | Run the built server from `dist/server.cjs` |
+| `npm run preview` | Preview the built client with Vite |
 | `npm run clean` | Remove the `dist` folder |
-| `npm run lint` | Type-check with `tsc --noEmit` |
+| `npm run lint` | Type-check the whole project with `tsc --noEmit` |
 
-## How the AI routing works
+## Testing
 
-The app uses one engine called **IntelliSheet-AI**. The user never sees a provider or model name. Underneath, a request tries four steps in order, and the first answer wins:
+Run the type-check:
 
-1. A keyless browser-direct service (the user's own per-device limit).
-2. A keyless browser-direct gateway.
-3. The server, with pooled keys.
-4. A keyless browser-direct service that is slower, so it comes last.
+```sh
+npm run lint
+```
 
-Each step retries once on a stall, timeout, network error, busy reply or empty answer before the chain moves on. Server keys are read from the server environment only. If a variable is empty, that step is skipped quietly. If every step fails, the user sees one short message with a retry button.
+Run the physics and math test suite:
 
-A per-device fair-use counter limits requests per minute and per day, so one user cannot use up the shared pool for everyone else.
+```sh
+npx tsx scripts/test-physics-math.ts
+```
 
-## Performance notes
+Build both targets as a final check:
 
-- The canvas fills the viewport and refits on resize, rotation and keyboard open.
-- The 3D scenes cap the device pixel ratio at 1, use one animation loop, and pause when the tab is hidden.
-- Shadow maps are off in the orbital scene; geometry is kept low (star 4 by 3, satellite 6 by 4, moon 5 by 3, ring 16 segments).
-- Trails are short (10 and 8 points) and sub-steps are capped at 2.
-- Touch targets are at least 44 by 44 pixels. Controls become a bottom sheet on small screens.
-- No new heavy libraries were added.
+```sh
+npm run build
+npm run build:server
+```
 
-## Touch controls
+A healthy run exits with code `0` and ends with `ALL MATH TESTS PASSED`.
 
-The app is phone-first. Drag, pinch and pan work without scroll traps. The controls panel becomes a bottom sheet on small screens. A first-open hint appears once per playground and can be dismissed.
+## Performance and accessibility
 
-## Deployment
-
-The build output goes to `dist/`. The worker entry point is `worker-entry.js` and the manifest is `site-manifest.json`. Assets are served from `dist/` as a single-page app. Set the server environment variables in the hosting dashboard before deploying.
+- The 3D scenes cap device pixel ratio, reuse one animation loop and pause when the tab is hidden.
+- Geometry segment counts are kept low and trails are short.
+- 2D canvases cache static backgrounds and grids.
+- Touch targets are at least 44 by 44 pixels and controls adapt to small screens.
+- Controls never trap page scroll, and a first-open hint can be dismissed.
 
 ## Credits
 
 AAG Studios - AAG AI Maniac Builder
 
-See the [LICENSE](LICENSE) file for terms.
+See [LICENSE](LICENSE) for the licence terms.
