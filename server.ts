@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
-import { poolsFromEnv, tryPool, poolReady } from "./src/ai-server-core";
+import { poolsFromEnv, tryPool, poolReady, tryVisionPool, visionModelFromEnv, VISION_READ_PROMPT } from "./src/ai-server-core";
 import { webSearch, readWebPage } from "./src/web-tools";
 
 dotenv.config();
@@ -17,7 +17,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: "15mb" }));
 
   // One engine entry point for the browser. Tries each server pool in turn,
   // rotating keys inside a pool. If no pool has a ready key, answers 503 so
@@ -37,6 +37,23 @@ async function startServer() {
     }
     if (aiPools.length === 0) return res.status(404).json({ error: "No server step is set up" });
     return res.status(503).json(debug ? { error: "busy", trace } : { error: "busy" });
+  });
+
+  // Read text from an uploaded image (photo of a question, notes, worksheet).
+  // The browser sends a resized JPEG data URL; keys stay on the server.
+  app.post("/api/read-image", async (req, res) => {
+    const image = typeof req.body?.image === "string" ? req.body.image : "";
+    if (!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(image) || image.length < 80) {
+      return res.status(400).json({ error: "Missing image" });
+    }
+    if (aiPools.length === 0) return res.status(404).json({ error: "No server step is set up" });
+    const model = visionModelFromEnv(process.env);
+    for (const pool of aiPools) {
+      if (!poolReady(pool)) continue;
+      const out = await tryVisionPool(pool, image, model, VISION_READ_PROMPT);
+      if (out.ok && out.text && out.text.trim()) return res.json({ text: out.text });
+    }
+    return res.status(503).json({ error: "busy" });
   });
 
   // Universal syllabus finder: web search and real page reading.

@@ -45,6 +45,7 @@ import {
   AlertTriangle,
   Copy,
   Check,
+  Trash2,
   Atom
 } from 'lucide-react';
 // The 3D playgrounds carry three.js. Load them only when a user opens them.
@@ -70,7 +71,9 @@ import { buildDefaultSyllabus, migratePreferences, syllabusToSubjects, trackSumm
 import { findSyllabusOnline, type SyllabusBuildResult, type SyllabusSource } from './syllabus-web';
 import { TrackFields, type TrackFieldsValue } from './components/TrackFields';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { generateWithProviders, AI_BUSY_MESSAGE } from './providers';
+import { generateWithProviders, readImageWithAI, AI_BUSY_MESSAGE } from './providers';
+import { readUploadFile, UPLOAD_ACCEPT, MAX_UPLOAD_MB, type UploadReadResult } from './file-reader';
+import { buildNotesPrompt, ensureNotesComplete } from './note-blocks';
 // The syllabus screen loads only when a user opens it, so its code stays
 // out of the first-load chunk.
 const SyllabusStudio = React.lazy(() =>
@@ -309,7 +312,7 @@ const extractJSON = (text: string) => {
 const AI_RETRY_MESSAGE = 'IntelliSheet-AI could not finish that right now. Please try again.';
 
 const AIError = ({ message, onRetry }: { message: string; onRetry?: () => void }) => (
-  <div className="alert alert-error">
+  <div className="alert alert-error" role="alert">
     <AlertTriangle className="w-5 h-5 flex-shrink-0" />
     <p className="text-sm flex-1">{message}</p>
     {onRetry && (
@@ -1268,23 +1271,25 @@ const AcademicNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreferences, 
     if (selectedChapters.length === 0) return;
     setLoading(true);
     setError(null);
-    const prompt = `Generate ELITE GRADE, comprehensive academic notes for:
-    Country: ${form.country}
-    Board: ${form.board}
-    Grade: ${form.grade}
-    Chapters: ${selectedChapters.join(', ')}
-    
-    You are an expert educator. Provide top-tier, highly structured notes.
-    Include:
-    1. Deep-dive Key Concepts with clear explanations.
-    2. Important Formulas (use LaTeX for all math \`$$...$$\` or \`$..$\`).
-    3. High-Yield Questions (VIQs) with step-by-step solutions.
-    4. Previous Year Questions (PYQs) analysis and trends.
-    5. Mnemonic devices or memory aids where applicable.
-    Format beautifully in Markdown. Use markdown tables for summaries and comparisons. Use bold text for emphasis.`;
-    
+    const topic = selectedChapters.join(', ');
+    const prompt = buildNotesPrompt({
+      track: 'academic',
+      topic,
+      contextLines: [
+        `Country: ${form.country}`,
+        `Board: ${form.board}`,
+        `Grade: ${form.grade}`,
+        `Chapters: ${topic}`,
+      ],
+    });
+
     try {
-      const content = await generateAIContent(prompt);
+      const raw = await generateAIContent(prompt);
+      const content = await ensureNotesComplete(raw, {
+        topic,
+        chapters: selectedChapters,
+        generate: (repairPrompt) => generateAIContent(repairPrompt),
+      });
       setResult(content);
       onComplete({ ...form, chapters: selectedChapters, content });
     } catch (e: any) {
@@ -1389,23 +1394,25 @@ const CompetitiveNotes = ({ userPrefs, onComplete }: { userPrefs: UserPreference
     if (selectedChapters.length === 0) return;
     setLoading(true);
     setError(null);
-    const prompt = `Generate ELITE GRADE, advanced competitive exam notes for:
-    Country: ${form.country}
-    Exam: ${form.exam}
-    Target Year: ${form.year}
-    Chapters: ${selectedChapters.join(', ')}
-    
-    You are a top-tier coach for competitive exams.
-    Include:
-    1. Advanced Theory & Complex Derivations.
-    2. Common Pitfalls, Traps, and Misconceptions.
-    3. Elite-Level Questions (Level 2 & 3) with elegant solutions.
-    4. Previous Year Questions (PYQs) Analysis & Shortcuts.
-    5. Time-saving tricks and mental math strategies.
-    Format beautifully in Markdown with clear headings, LaTeX for math, and structured blocks.`;
-    
+    const topic = selectedChapters.join(', ');
+    const prompt = buildNotesPrompt({
+      track: 'competitive',
+      topic,
+      contextLines: [
+        `Country: ${form.country}`,
+        `Exam: ${form.exam}`,
+        `Target Year: ${form.year}`,
+        `Chapters: ${topic}`,
+      ],
+    });
+
     try {
-      const content = await generateAIContent(prompt);
+      const raw = await generateAIContent(prompt);
+      const content = await ensureNotesComplete(raw, {
+        topic,
+        chapters: selectedChapters,
+        generate: (repairPrompt) => generateAIContent(repairPrompt),
+      });
       setResult(content);
       onComplete({ ...form, chapters: selectedChapters, content });
     } catch (e: any) {
@@ -2838,61 +2845,341 @@ const ProfileView = ({ stats }: { stats: UserStats }) => {
   );
 };
 
+const formatFileSize = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const SOLUTION_FORMAT = `Format the reply in clean Markdown with these parts:
+- Start with a short "What is asked" line.
+- Show every step with the formula or rule used, explained in simple words.
+- Put the final answer in bold on its own line.
+- Add a short "Common mistakes" list for this type of problem.
+- Use LaTeX for maths: inline $...$ and display $$...$$.`;
+
+function buildSolutionPrompt(args: { question: string; instruction: string; upload: UploadReadResult | null; mode: 'all' | 'one' }): string {
+  const { question, instruction, upload, mode } = args;
+  if (!upload) {
+    return `Provide an ELITE GRADE, highly detailed, step-by-step solution for this academic question: ${question}.
+You are an expert tutor.
+Include:
+1. Problem Analysis & Given Information extraction.
+2. Core Concepts & Formulas required (with LaTeX).
+3. Step-by-step calculation/logic with clear explanations for EACH step.
+4. Final Answer clearly highlighted.
+5. Alternative method or shortcut (if applicable).
+6. Common mistakes to avoid for this type of problem.
+Format beautifully in Markdown.`;
+  }
+  const sourceLabel = upload.kind === 'image' ? 'an image' : `a ${upload.detail.toLowerCase()}`;
+  const header = `The student uploaded ${sourceLabel} (${upload.name}). The text read from it is below between triple quotes.
+
+"""
+${upload.text}
+"""
+
+`;
+  if (mode === 'one') {
+    return `${header}The student wants ONLY this question solved: ${question}.
+Find the matching question or part in the uploaded text (for example "Question 3", "the second equation", or "part (b)"). Solve only that question. If the uploaded text does not contain it, say clearly that it was not found and list the questions that are present.
+You are an expert tutor. ${SOLUTION_FORMAT}`;
+  }
+  const extra = instruction ? `Extra instruction from the student: ${instruction}\n\n` : '';
+  return `${header}${extra}Solve EVERY question found in the uploaded content. Work through them in the order they appear.
+Rules:
+- The text may come from a photo, so symbols, exponents or fractions can look rough. Infer the intended question only when it is clearly readable. If a question is incomplete, say what is missing and solve the rest.
+- First list the questions you found in a short numbered list titled "Questions found".
+- Then solve each question under its own heading "## Question 1", "## Question 2", and so on.
+- Do not skip any question, including sub-parts such as (a), (b) and (c).
+${SOLUTION_FORMAT}`;
+}
+
 const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
   const { theme } = useTheme();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
+  const [instruction, setInstruction] = useState('');
+  const [upload, setUpload] = useState<UploadReadResult | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readingName, setReadingName] = useState('');
+  const [readStatus, setReadStatus] = useState('');
+  const [mode, setMode] = useState<'all' | 'one'>('all');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const busy = loading || reading;
+
+  const openFilePicker = () => {
+    if (busy) return;
+    setUploadError(null);
+    fileInputRef.current?.click();
+  };
+
+  const handleFile = async (file: File) => {
+    if (busy) return;
+    setUploadError(null);
+    setError(null);
+    setResult(null);
+    setUpload(null);
+    setReading(true);
+    setReadingName(file.name || 'upload');
+    const looksLikeImage = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|heic|heif)$/i.test(file.name || '');
+    setReadStatus(looksLikeImage ? 'Preparing your image...' : 'Reading your file...');
+    try {
+      const res = await readUploadFile(file);
+      let ready = res;
+      if (res.kind === 'image') {
+        setReadStatus('Reading the text in your image...');
+        const text = await readImageWithAI(res.dataUrl || '');
+        ready = { ...res, text };
+      }
+      setUpload(ready);
+      setMode('all');
+    } catch (e: any) {
+      setUpload(null);
+      setUploadError(e?.message || 'We could not read this file. Upload a different file or type the question instead.');
+    } finally {
+      setReading(false);
+      setReadingName('');
+      setReadStatus('');
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) void handleFile(file);
+  };
+
+  const removeUpload = () => {
+    if (busy) return;
+    setUpload(null);
+    setUploadError(null);
+    setReading(false);
+    setReadStatus('');
+    setMode('all');
+    setInstruction('');
+    setResult(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
   const handleSolve = async () => {
-    if (!question) return;
+    if (busy) return;
+    const trimmedQ = question.trim();
+    const trimmedI = instruction.trim();
+    if (upload) {
+      if (mode === 'one' && !trimmedQ) {
+        setError('Type the question you want solved from the upload.');
+        return;
+      }
+    } else if (!trimmedQ) {
+      setError('Type a question, or upload a photo or file first.');
+      return;
+    }
     setLoading(true);
     setError(null);
-    const prompt = `Provide an ELITE GRADE, highly detailed, step-by-step solution for this academic question: ${question}.
-    You are an expert tutor.
-    Include:
-    1. Problem Analysis & Given Information extraction.
-    2. Core Concepts & Formulas required (with LaTeX).
-    3. Step-by-step calculation/logic with clear explanations for EACH step.
-    4. Final Answer clearly highlighted.
-    5. Alternative method or shortcut (if applicable).
-    6. Common mistakes to avoid for this type of problem.
-    Format beautifully in Markdown.`;
-    
+    const prompt = buildSolutionPrompt({ question: trimmedQ, instruction: trimmedI, upload, mode });
     try {
       const content = await generateAIContent(prompt);
+      const title = upload
+        ? (mode === 'all' ? `Answers from ${upload.name}` : `${trimmedQ.slice(0, 60)} (from ${upload.name})`)
+        : trimmedQ.slice(0, 80);
       setResult(content);
-      onComplete({ question, content });
+      onComplete({ question: title, content });
     } catch (e: any) {
-      setError(e.message || "Failed to generate solution. Please try again.");
+      setError(e?.message || "Failed to generate solution. Please try again.");
     } finally {
       setLoading(false);
     }
   };
+
+  const showAllMode = !!upload && mode === 'all';
 
   return (
     <div className="max-w-4xl mx-auto space-y-12">
       <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16 space-y-10">
         <div className="space-y-4">
           <h2 className="text-2xl sm:text-3xl theme-heading">AI Solutions</h2>
-          <p className="theme-subtext">Get instant, step-by-step solutions to any problem</p>
+          <p className="theme-subtext">Get instant, step-by-step solutions to any problem, or upload a photo or file and solve every question in it.</p>
         </div>
 
-        {error && <AIError message={error} onRetry={handleSolve} />}
+        {error && <AIError message={error} />}
 
         <div className="space-y-6">
           <div className="space-y-2">
-            <label className="field-label">Your Question</label>
-            <textarea 
-              placeholder="Paste your question or describe the problem here..."
-              value={question} 
-              onChange={e => setQuestion(e.target.value)}
-              className="theme-input h-48 resize-none !px-5 !py-4"
+            <label className="field-label" htmlFor="solutions-file">Photo or File (optional)</label>
+            <input
+              ref={fileInputRef}
+              id="solutions-file"
+              type="file"
+              accept={UPLOAD_ACCEPT}
+              className="hidden"
+              onChange={handleFileChange}
             />
+
+            {reading && (
+              <div className="rounded-2xl glass-soft p-5 flex items-center gap-4" role="status" aria-live="polite">
+                <span className="w-11 h-11 rounded-xl bg-cyan-500/10 flex items-center justify-center shrink-0">
+                  <RefreshCcw className="w-5 h-5 animate-spin text-cyan-400" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-bold theme-heading truncate">{readingName}</p>
+                  <div className="mt-1"><Loader message={readStatus || 'Reading your file...'} /></div>
+                </div>
+              </div>
+            )}
+
+            {!reading && upload && (
+              <div className="rounded-2xl glass-soft p-4 sm:p-5 flex items-start sm:items-center gap-4">
+                {upload.preview ? (
+                  <img
+                    src={upload.preview}
+                    alt="Preview of the uploaded file"
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover border border-white/10 shrink-0 bg-white"
+                  />
+                ) : (
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-purple-500/10 flex items-center justify-center shrink-0">
+                    <FileText className="w-7 h-7 text-purple-400" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold theme-heading truncate">{upload.name}</p>
+                  <p className="text-xs sm:text-sm theme-subtext mt-0.5 break-words">
+                    {upload.detail} - {formatFileSize(upload.size)} - {upload.text.length.toLocaleString()} characters read
+                  </p>
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Ready to solve
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={removeUpload}
+                  disabled={busy}
+                  aria-label="Remove uploaded file"
+                  title="Remove upload"
+                  className="btn-glass btn-ghost !p-2.5 shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {!reading && upload && upload.kind === 'document' && upload.text && (
+              <details className="rounded-2xl glass-soft px-4 py-3">
+                <summary className="text-xs font-bold uppercase tracking-widest cursor-pointer theme-subtext">Read text preview</summary>
+                <pre className="mt-3 text-xs sm:text-sm whitespace-pre-wrap break-words max-h-48 overflow-y-auto theme-subtext font-sans">
+                  {upload.text.slice(0, 1200)}{upload.text.length > 1200 ? '...' : ''}
+                </pre>
+              </details>
+            )}
+
+            {!reading && !upload && (
+              <button
+                type="button"
+                onClick={openFilePicker}
+                disabled={busy}
+                className="w-full rounded-2xl border border-dashed border-cyan-400/40 hover:border-cyan-400/80 bg-cyan-500/[0.04] hover:bg-cyan-500/[0.08] p-5 sm:p-7 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 text-center transition-colors disabled:opacity-60"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-cyan-500/10 flex items-center justify-center shrink-0">
+                  <FileUp className="w-6 h-6 text-cyan-500 dark:text-cyan-400" />
+                </span>
+                <span>
+                  <span className="block font-bold theme-heading">Upload a photo or file</span>
+                  <span className="block text-xs sm:text-sm theme-subtext mt-1">
+                    Images, PDF, TXT, MD, CSV, DOCX, PPTX or XLSX (up to {MAX_UPLOAD_MB} MB)
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {uploadError && (
+              <div className="alert alert-error" role="alert">
+                <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+                <p className="text-sm flex-1">{uploadError}</p>
+              </div>
+            )}
           </div>
-          <NeonButton onClick={handleSolve} disabled={loading || !question} className="w-full py-6 text-lg">
-            {loading ? <Loader message="Solving problem..." /> : <><BrainCircuit className="w-6 h-6" /> Solve with AI</>}
+
+          {upload && !reading && (
+            <div className="space-y-2">
+              <label className="field-label">What should IntelliSheet-AI solve?</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-2xl glass-soft" role="group" aria-label="Question mode">
+                <button
+                  type="button"
+                  onClick={() => { setMode('all'); setError(null); }}
+                  aria-pressed={mode === 'all'}
+                  className={cn(
+                    "rounded-xl px-4 py-3 text-sm font-bold flex items-center justify-center gap-2 transition-colors border",
+                    mode === 'all'
+                      ? "bg-cyan-500/15 border-cyan-400/50 text-cyan-600 dark:text-cyan-300"
+                      : "border-transparent theme-subtext hover:text-cyan-500"
+                  )}
+                >
+                  <ListChecks className="w-4 h-4" /> Solve all questions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setMode('one'); setError(null); }}
+                  aria-pressed={mode === 'one'}
+                  className={cn(
+                    "rounded-xl px-4 py-3 text-sm font-bold flex items-center justify-center gap-2 transition-colors border",
+                    mode === 'one'
+                      ? "bg-cyan-500/15 border-cyan-400/50 text-cyan-600 dark:text-cyan-300"
+                      : "border-transparent theme-subtext hover:text-cyan-500"
+                  )}
+                >
+                  <HelpCircle className="w-4 h-4" /> Solve one question
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {showAllMode ? (
+              <>
+                <label className="field-label" htmlFor="solutions-instruction">Extra instructions (optional)</label>
+                <textarea
+                  id="solutions-instruction"
+                  placeholder="Add anything you want, for example: short answers only, or focus on questions 1 to 5"
+                  value={instruction}
+                  onChange={e => setInstruction(e.target.value)}
+                  className="theme-input h-32 resize-none !px-5 !py-4"
+                  disabled={busy}
+                />
+              </>
+            ) : (
+              <>
+                <label className="field-label" htmlFor="solutions-question">
+                  {upload ? 'Which question should be solved?' : 'Your Question'}
+                </label>
+                <textarea
+                  id="solutions-question"
+                  placeholder={upload
+                    ? 'For example: Question 3, part (b), or "the last sum on the page"'
+                    : 'Paste your question or describe the problem here...'}
+                  value={question}
+                  onChange={e => setQuestion(e.target.value)}
+                  className="theme-input h-48 resize-none !px-5 !py-4"
+                  disabled={busy}
+                />
+              </>
+            )}
+          </div>
+
+          <NeonButton type="button" onClick={handleSolve} disabled={busy} className="w-full py-6 text-lg">
+            {loading
+              ? <Loader message={upload ? 'Solving from your upload...' : 'Solving problem...'} />
+              : reading
+                ? <Loader message={readStatus || 'Reading your file...'} />
+                : (
+                  <>
+                    <BrainCircuit className="w-6 h-6" />
+                    {upload ? (mode === 'all' ? 'Solve All Questions' : 'Solve This Question') : 'Solve with AI'}
+                  </>
+                )}
           </NeonButton>
         </div>
       </GlassCard>
@@ -2901,10 +3188,12 @@ const Solutions = ({ onComplete }: { onComplete: (data: any) => void }) => {
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
           <GlassCard className="p-6 sm:p-10 lg:p-6 sm:p-16">
             <div className="flex items-center gap-4 mb-12 pb-8 border-b border-white/5">
-              <div className="w-14 h-14 rounded-2xl bg-purple-500/10 flex items-center justify-center">
+              <div className="w-14 h-14 rounded-2xl bg-purple-500/10 flex items-center justify-center shrink-0">
                 <BrainCircuit className="w-8 h-8 text-purple-400" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-black theme-heading">Step-by-Step Solution</h2>
+              <h2 className="text-xl sm:text-2xl font-black theme-heading">
+                {upload ? 'Answers from Your Upload' : 'Step-by-Step Solution'}
+              </h2>
             </div>
             <MarkdownRenderer content={result} />
           </GlassCard>

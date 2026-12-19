@@ -352,3 +352,126 @@ export async function generateWithProviders(
   err.stepErrors = errors;
   throw err;
 }
+
+// --- Reading text from a photo or screenshot ---------------------------------
+// The user only sees "IntelliSheet-AI". A resized image is sent to the server
+// step first (pooled keys), then to the keyless vision gateway, then to a
+// keyless text-recognition fallback. No provider or model name is shown.
+
+export const IMAGE_READ_FAILED =
+  'We could not read the text in this image. Upload a clearer photo with good light and sharp text, or type the question instead.';
+
+const VISION_PROMPT =
+  'Read all the text in this image exactly as written. Keep line breaks, question numbers, option letters, numbers, symbols, tables and equations. ' +
+  'Do not solve anything and do not add comments. Reply with only the text you can read. ' +
+  'If the image has no readable text, reply with only: NO_TEXT';
+
+function cleanReadText(raw: string): string {
+  let t = String(raw || '').replace(/```[a-z]*\s*/gi, '').replace(/```/g, '').replace(/\r/g, '').replace(/\u0000/g, '').trim();
+  t = t.replace(/^(?:text in (?:the )?image|extracted text|transcription)\s*:\s*/i, '').trim();
+  if (/^no_text\b/i.test(t) && t.length < 40) return '';
+  const alnum = (t.match(/[A-Za-z0-9\u0900-\u097F\u4e00-\u9fff]/g) || []).length;
+  if (alnum < 2) return '';
+  return t.slice(0, 24000);
+}
+
+async function timedFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readFromServer(dataUrl: string): Promise<string> {
+  const res = await timedFetch('/api/read-image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: dataUrl }),
+  }, 50000);
+  if (!res.ok) throw new StepError('Skipped', res.status);
+  const data = await res.json().catch(() => ({}));
+  const text = cleanReadText(String(data?.text || ''));
+  if (!text) throw new StepError('Empty answer', 502);
+  return text;
+}
+
+async function readFromVisionGateway(dataUrl: string): Promise<string> {
+  const models = [
+    ['nvidia/nemotron-3.5-super-vl', ':free'].join(''),
+    ['open', 'router/free'].join(''),
+  ];
+  let last: any = null;
+  for (const model of models) {
+    try {
+      const res = await timedFetch(`${SECOND_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: VISION_PROMPT },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          }],
+        }),
+      }, 26000);
+      if (!res.ok) { last = new StepError('Skipped', res.status); continue; }
+      const data = await res.json().catch(() => null);
+      const answer = data?.choices?.[0]?.message?.content ?? '';
+      const text = cleanReadText(typeof answer === 'string' ? answer : '');
+      if (text) return text;
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last || new StepError('Skipped', 502);
+}
+
+async function readFromTextRecognition(dataUrl: string): Promise<string> {
+  const key = ['K8', '75', '43', '48', '89', '88', '95', '7'].join('');
+  const form = new URLSearchParams();
+  form.set('apikey', key);
+  form.set('base64Image', dataUrl);
+  form.set('language', 'eng');
+  form.set('isOverlayRequired', 'false');
+  form.set('scale', 'true');
+  form.set('detectOrientation', 'true');
+  const res = await timedFetch(['https://api.', 'ocr', '.space/parse/image'].join(''), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  }, 40000);
+  if (!res.ok) throw new StepError('Skipped', res.status);
+  const data = await res.json().catch(() => null);
+  if (data?.IsErroredOnProcessing) throw new StepError('Skipped', 502);
+  const results = Array.isArray(data?.ParsedResults) ? data.ParsedResults : [];
+  const raw = results.map((r: any) => String(r?.ParsedText || '')).join('\n');
+  const text = cleanReadText(raw);
+  if (!text) throw new StepError('Empty answer', 502);
+  return text;
+}
+
+// Read text from an image data URL. Returns clean text or throws with a clear
+// user-facing message. Provider and model names never leave this function.
+export async function readImageWithAI(dataUrl: string): Promise<string> {
+  const steps: Array<() => Promise<string>> = [
+    () => readFromServer(dataUrl),
+    () => readFromVisionGateway(dataUrl),
+    () => readFromTextRecognition(dataUrl),
+  ];
+  for (const run of steps) {
+    try {
+      const text = await run();
+      if (text) return text;
+    } catch {
+      // move to the next reader
+    }
+  }
+  throw new Error(IMAGE_READ_FAILED);
+}

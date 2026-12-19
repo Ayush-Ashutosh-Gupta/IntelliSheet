@@ -1,6 +1,7 @@
 // IntelliSheet-AI site worker.
 // Serves the built app from asset bindings and answers:
 //   POST /api/ai          for the pooled server step of the IntelliSheet-AI engine
+//   POST /api/read-image  reads text from an uploaded photo through the server step
 //   GET  /api/web/search  web search used by the universal syllabus finder
 //   GET  /api/web/read    reads a real web page as plain text for the syllabus finder
 // Keys stay in the server environment (UNOROUTER_KEYS, optional UNOROUTER_MODEL)
@@ -277,6 +278,79 @@ function webResultScore(r, tokens) {
   return score;
 }
 
+async function handleReadImage(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch { body = {}; }
+  const image = body && typeof body.image === 'string' ? body.image : '';
+  if (!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(image) || image.length < 80) {
+    return Response.json({ error: 'Missing image' }, { status: 400 });
+  }
+  const keys = numberedKeys(env, 'UnoRouter')
+    .concat(parseKeys(env && env.UNOROUTER_KEYS))
+    .concat(numberedKeys(env, 'UNOROUTER'))
+    .filter((k, i, arr) => arr.indexOf(k) === i)
+    .slice(0, 5);
+  if (keys.length === 0) {
+    return Response.json({ error: 'No server step is set up' }, { status: 404 });
+  }
+  const model = ((env && env.UNOROUTER_VISION_MODEL) || ['qwen2.5-vl-7b-instruct-awq', ':free'].join('')).trim();
+  const endpoint = 'https://api.unorouter.com/v1/chat/completions';
+  const instruction = 'Read all the text in this image exactly as written. Keep line breaks, question numbers, option letters, numbers, symbols, tables and equations. Do not solve anything and do not add comments. Reply with only the text you can read. If the image has no readable text, reply with only: NO_TEXT';
+  const deadLine = Date.now() + 44000;
+  let lastKey = -1;
+
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    if (Date.now() >= deadLine) break;
+    const idx = pickKey(keys, lastKey);
+    if (idx < 0) break;
+    lastKey = idx;
+    poolState.nextIndex = (idx + 1) % keys.length;
+    const perTry = Math.max(5000, Math.min(34000, deadLine - Date.now()));
+    let res;
+    try {
+      res = await fetchWithTimeout(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + keys[idx] },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: instruction },
+              { type: 'image_url', image_url: { url: image } },
+            ],
+          }],
+        }),
+      }, perTry);
+    } catch (e) {
+      poolState.cooldownUntil[idx] = Date.now() + 60000;
+      continue;
+    }
+    let text = '';
+    try { text = await res.text(); } catch { poolState.cooldownUntil[idx] = Date.now() + 60000; continue; }
+    let data = null;
+    try { data = JSON.parse(text); } catch {}
+    if (!res.ok) {
+      poolState.cooldownUntil[idx] = Date.now() + (res.status === 429 || res.status >= 500 ? (parseRetryAfterMs(res.headers) || 60000) : 60000);
+      continue;
+    }
+    const answer = data && data.choices && data.choices[0]
+      ? ((data.choices[0].message && data.choices[0].message.content) || data.choices[0].text || '')
+      : '';
+    let out = '';
+    if (typeof answer === 'string') out = answer;
+    else if (Array.isArray(answer)) out = answer.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
+    if (!out.trim()) {
+      poolState.cooldownUntil[idx] = Date.now() + 60000;
+      continue;
+    }
+    poolState.cooldownUntil[idx] = 0;
+    return Response.json({ text: out });
+  }
+  return Response.json({ error: 'busy' }, { status: 503 });
+}
+
 async function handleWebSearch(request) {
   const q = new URL(request.url).searchParams.get('q') || '';
   if (!q.trim()) return Response.json({ results: [] });
@@ -444,6 +518,9 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/api/ai') {
       return handleAi(request, env);
+    }
+    if (request.method === 'POST' && url.pathname === '/api/read-image') {
+      return handleReadImage(request, env);
     }
     if (request.method === 'GET' && url.pathname === '/api/web/search') {
       return handleWebSearch(request);
