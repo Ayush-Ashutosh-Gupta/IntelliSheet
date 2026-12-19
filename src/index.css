@@ -9,7 +9,7 @@
 }
 
 /* ============================================================
-   IntelliSheet — Liquid Glass Design System
+   IntelliSheet - Liquid Glass Design System
    Rules kept in this file:
    - Animate only transform / opacity / filter-free properties.
    - No JS per frame. No blur() filters on large moving layers.
@@ -137,7 +137,7 @@
       background var(--dur-med) var(--ease-liquid);
   }
 
-  /* Specular top edge — the "liquid" highlight line. */
+  /* Specular top edge - the "liquid" highlight line. */
   .glass::before {
     content: "";
     position: absolute;
@@ -914,21 +914,92 @@ body {
 .pg-root input[type='search'] {
   min-height: 44px;
 }
+/* Playground sliders: one shared geometry so the round thumb centre sits
+   exactly on the value point on desktop and phones, in WebKit and Gecko. */
 .pg-root input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
   height: 44px;
+  min-height: 44px;
   margin: 0;
+  padding: 0;
   background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+  --pg-range-thumb-color: #38bdf8;
+  --pg-range-track-color: rgba(148, 163, 184, 0.28);
+  --pg-range-ratio: 0;
 }
+.pg-root input[type='range'].accent-sky-500 { --pg-range-thumb-color: #0ea5e9; }
+.pg-root input[type='range'].accent-sky-400 { --pg-range-thumb-color: #38bdf8; }
+.pg-root input[type='range'].accent-cyan-400 { --pg-range-thumb-color: #22d3ee; }
+.pg-root input[type='range'].accent-rose-500 { --pg-range-thumb-color: #f43f5e; }
+
 .pg-root input[type='range']::-webkit-slider-runnable-track {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
   height: 6px;
+  border: 0;
   border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    var(--pg-range-thumb-color) 0,
+    var(--pg-range-thumb-color) calc(12px + (100% - 24px) * var(--pg-range-ratio)),
+    var(--pg-range-track-color) calc(12px + (100% - 24px) * var(--pg-range-ratio)),
+    var(--pg-range-track-color) 100%
+  );
 }
 .pg-root input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 28px;
-  height: 28px;
+  appearance: none;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
   border-radius: 9999px;
-  margin-top: -11px;
+  margin-top: -9px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  background: var(--pg-range-thumb-color);
+  box-shadow: 0 0 0 3px rgba(2, 6, 23, 0.45), 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.pg-root input[type='range']::-moz-range-track {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    var(--pg-range-thumb-color) 0,
+    var(--pg-range-thumb-color) calc(12px + (100% - 24px) * var(--pg-range-ratio)),
+    var(--pg-range-track-color) calc(12px + (100% - 24px) * var(--pg-range-ratio)),
+    var(--pg-range-track-color) 100%
+  );
+}
+.pg-root input[type='range']::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  background: var(--pg-range-thumb-color);
+  box-shadow: 0 0 0 3px rgba(2, 6, 23, 0.45), 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.pg-root input[type='range']::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+}
+.pg-root input[type='range']:focus {
+  outline: none;
+}
+.pg-root input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.55);
+}
+.pg-root input[type='range']:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.55);
 }
 .pg-root .pg-icon-btn {
   min-width: 44px;

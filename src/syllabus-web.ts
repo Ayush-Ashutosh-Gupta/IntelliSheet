@@ -10,7 +10,17 @@
 // page reading use the server's keyless /api/web routes.
 
 import { AI_BUSY_MESSAGE, generateWithProviders } from './providers';
-import type { SyllabusSubject, Track } from './syllabus';
+import {
+  branchesFor,
+  catalogueOfferings,
+  SCHOOL_GRADES,
+  yearsForProgramme,
+  type CatalogueOfferings,
+  type CatalogueProgramme,
+  type Level,
+  type SyllabusSubject,
+  type Track,
+} from './syllabus';
 
 export interface SyllabusSource {
   title: string;
@@ -462,6 +472,322 @@ function pickSources(data: any, pages: ReadPage[]): SyllabusSource[] {
     if (out.length >= 5) break;
   }
   return out;
+}
+
+// --- Institute offerings lookup ---------------------------------------------
+
+const INSTITUTE_SYSTEM = 'You read official school, college and university web pages and list the courses, boards and grades they offer. Reply with JSON only.';
+const INSTITUTE_WORDS = ['course', 'courses', 'programme', 'programmes', 'programs', 'department', 'departments', 'faculty', 'faculties', 'admission', 'admissions', 'academic', 'academics', 'offered', 'curriculum', 'classes', 'grades', 'streams', 'degree', 'degrees', 'undergraduate', 'postgraduate'];
+const FALLBACK_NOTE = 'The official course list could not be reached right now. Showing the built-in IntelliSheet list for this type of institute. You can still type any course, branch or semester by hand.';
+const EMPTY_NOTE = 'No official course list was found online for this institute yet. Showing the built-in IntelliSheet list for this type of institute. You can still type any course, branch or semester by hand.';
+
+const OFFERINGS_CACHE_MAX = 24;
+const offeringsCache = new Map<string, CatalogueOfferings>();
+const offeringsPending = new Map<string, Promise<CatalogueOfferings>>();
+
+function cacheOfferings(key: string, value: CatalogueOfferings) {
+  if (!offeringsCache.has(key) && offeringsCache.size >= OFFERINGS_CACHE_MAX) {
+    const oldest = offeringsCache.keys().next().value;
+    if (oldest !== undefined) offeringsCache.delete(oldest);
+  }
+  offeringsCache.set(key, value);
+}
+
+/** Drops cached institute lists so a later lookup starts fresh. */
+export function clearOfferingsCache() {
+  offeringsCache.clear();
+  offeringsPending.clear();
+}
+
+function buildInstituteQueries(institute: string, country: string): string[] {
+  const place = country && country !== 'India' ? country : '';
+  const queries = [
+    `${institute} courses offered`,
+    `${institute} departments programmes list`,
+    `${institute} admissions courses classes grades ${place}`,
+  ];
+  return Array.from(new Set(queries.map((q) => q.replace(/\s+/g, ' ').trim()).filter(Boolean))).slice(0, 3);
+}
+
+/** Ranks search results for an institute's own course pages. */
+function rankInstituteResults(results: SearchResult[], institute: string): SearchResult[] {
+  const tokens = tokensOf(institute);
+  const scored: { r: SearchResult; score: number }[] = [];
+  const seen = new Set<string>();
+
+  for (const item of results) {
+    const url = String(item?.url || '').trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    const host = hostOf(url);
+    if (!host) continue;
+    if (BLOCK_HOST.test(url)) continue;
+    if (/\.(docx?|pptx?|xlsx?|zip|rar|jpe?g|png|gif|svg|mp4)(\?|#|$)/i.test(url)) continue;
+    seen.add(url);
+
+    const title = String(item.title || '').replace(/\s+/g, ' ').trim();
+    const hay = (title + ' ' + url).toLowerCase();
+    let score = 0;
+    if (OFFICIAL_HOST.test(host)) score += 5;
+    const flatHost = host.replace(/[^a-z0-9]/g, '');
+    if (tokens.some((t) => t.length > 2 && flatHost.includes(t.replace(/[^a-z0-9]/g, '')))) score += 3;
+    if (tokens.some((t) => hay.includes(t))) score += 2;
+    if (INSTITUTE_WORDS.some((k) => hay.includes(k))) score += 2;
+    if (LOW_QUALITY.test(url) || LOW_QUALITY.test(title)) score -= 6;
+    if (score > 0) scored.push({ r: { title: title || host, url }, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 5).map((s) => s.r);
+}
+
+/** Course or department links found inside the institute pages already read. */
+function pickInstituteLinks(pages: ReadPage[]): SearchResult[] {
+  const read = new Set(pages.map((p) => p.url.split('#')[0].replace(/\/+$/, '').toLowerCase()));
+  const scored: { r: SearchResult; score: number }[] = [];
+  const seen = new Set<string>();
+
+  for (const page of pages) {
+    for (const link of page.links || []) {
+      const url = String(link?.url || '').trim();
+      const key = url.split('#')[0].replace(/\/+$/, '').toLowerCase();
+      if (!/^https?:\/\//i.test(url) || !key || read.has(key) || seen.has(key)) continue;
+      const host = hostOf(url);
+      if (!host || BLOCK_HOST.test(url)) continue;
+      if (/\.(docx?|pptx?|xlsx?|zip|rar|jpe?g|png|gif|svg|mp4)(\?|#|$)/i.test(url)) continue;
+      if (LOW_QUALITY.test(url) || LOW_QUALITY.test(link.title || '')) continue;
+      const hay = (link.title + ' ' + url).toLowerCase();
+      let score = 0;
+      if (INSTITUTE_WORDS.some((k) => hay.includes(k))) score += 3;
+      if (OFFICIAL_HOST.test(host)) score += 1;
+      if (score < 3) continue;
+      seen.add(key);
+      scored.push({ r: { title: String(link.title || url).slice(0, 160), url }, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 2).map((s) => s.r);
+}
+
+function buildInstitutePrompt(institute: string, country: string, levelHint: Level | undefined, pages: ReadPage[]): string {
+  const sourcesText = pages
+    .map((p, i) => `[SOURCE ${i + 1}]\nTitle: ${p.title}\nURL: ${p.url}\n${p.text.slice(0, 4000)}`)
+    .join('\n\n');
+  return `The web pages below belong to or describe an institute. List every course and grade this institute offers.
+
+Institute: ${institute}
+Country: ${country || 'India'}
+Level hint: ${levelHint || 'not specified'}
+
+Web pages:
+${sourcesText}
+
+Task:
+1. Decide if these pages are about this institute. If not, set found to false and return empty lists.
+2. If it is a school (grades 1 to 12): set kind to "school", list every board it follows in boards (CBSE, ICSE (CISCE), State Board, IB (International Baccalaureate), IGCSE (Cambridge), NIOS, or the named state board), and list every grade it offers in grades using the format "Grade 6", "Grade 7" up to "Grade 12". Leave programmes empty.
+3. If it is a college, polytechnic, institute or university: set kind to "university", leave boards and grades empty, and list every course it offers in programmes. Include diploma, polytechnic, undergraduate and postgraduate courses (for example BTech, BSc, BCom, BA, BCA, BBA, MBBS, BEd, LLB, BPharm, BSc Nursing, MBA, MCA, MSc, MCom, MA, MD, MS, MDS, PhD). Give each programme a short official name, its branches or specialisations in branches (empty list if none), and its semesters or years in years (use "Semester 1" to "Semester 10", "Year 1" to "Year 6", "Internship", "Coursework" or "Dissertation").
+4. Only list what this institute offers according to the pages. If a level hint is given, match it. Do not list courses of other institutes.
+5. usedSourceIds lists the SOURCE numbers you used.
+
+Return ONLY valid JSON in this exact shape, with no markdown and no extra text:
+{"found":true,"usedSourceIds":[1],"kind":"university","boards":[],"grades":[],"programmes":[{"name":"BTech","branches":["CSE","ECE"],"years":["Semester 1","Semester 2"]}]}`;
+}
+
+function cleanList(value: any, max: number, maxLength = 80): string[] {
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,;\n]/) : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const text = String(item ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLength);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function normalizeBoard(raw: string): string {
+  const text = raw.trim();
+  if (/^cbse\b|central board of secondary/i.test(text)) return 'CBSE';
+  if (/icse|cisce/i.test(text)) return 'ICSE (CISCE)';
+  if (/^ib$|\bib\b|international baccalaureate/i.test(text)) return 'IB (International Baccalaureate)';
+  if (/igcse|cambridge/i.test(text)) return 'IGCSE (Cambridge)';
+  if (/^nios\b|national institute of open/i.test(text)) return 'NIOS';
+  if (/^(state|state board)$/i.test(text)) return 'State Board';
+  return text;
+}
+
+function normalizeGrade(raw: string): string {
+  const text = raw.trim();
+  const match = text.match(/(\d{1,2})/);
+  if (match) {
+    const n = parseInt(match[1], 10);
+    if (n >= 1 && n <= 12) return `Grade ${n}`;
+  }
+  return text;
+}
+
+/** Turns an AI reply into clean offerings for the chips and datalists. */
+export function normalizeOfferings(
+  data: any,
+  levelHint: Level | undefined,
+  pages: ReadPage[] = [],
+): CatalogueOfferings | null {
+  if (!data || typeof data !== 'object') return null;
+  if (data.found === false) return null;
+
+  const kind: Level = levelHint || (data.kind === 'school' ? 'school' : 'university');
+  const sources = pickSources(data, pages);
+
+  if (kind === 'school') {
+    const boards = cleanList(data.boards || data.board, 12, 60).map(normalizeBoard);
+    const rawGrades = cleanList(data.grades || data.classes, 20, 40).map(normalizeGrade);
+    const grades = rawGrades.filter((g) => SCHOOL_GRADES.includes(g) || /grade|class|kg|nursery|primary|secondary/i.test(g));
+    const uniqueBoards = Array.from(new Set(boards));
+    const uniqueGrades = Array.from(new Set(grades));
+    if (uniqueBoards.length === 0 && uniqueGrades.length === 0) return null;
+    return { kind, boards: uniqueBoards, grades: uniqueGrades, programmes: [], source: 'web', sources };
+  }
+
+  const rawList = Array.isArray(data.programmes)
+    ? data.programmes
+    : Array.isArray(data.courses)
+      ? data.courses
+      : Array.isArray(data.programs)
+        ? data.programs
+        : [];
+  const programmes: CatalogueProgramme[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const raw = typeof item === 'string' ? { name: item } : item;
+    if (!raw || typeof raw !== 'object') continue;
+    const name = String(raw.name || raw.programme || raw.course || raw.degree || raw.title || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 70);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    let branches = cleanList(raw.branches || raw.branch || raw.streams || raw.specialisations || raw.majors || raw.departments, 25, 50);
+    if (branches.length === 0) {
+      const hinted = branchesFor(name);
+      // Only borrow the short core branch list when it is small and generic.
+      if (hinted.length > 0 && hinted.length <= 12) branches = hinted.slice();
+    }
+    let years = cleanList(raw.years || raw.semesters || raw.durations || raw.terms, 14, 40);
+    if (years.length === 0) years = yearsForProgramme(name);
+    programmes.push({ name, branches, years });
+    if (programmes.length >= 40) break;
+  }
+
+  if (programmes.length === 0) return null;
+  return { kind, boards: [], grades: [], programmes, source: 'web', sources };
+}
+
+/**
+ * Looks up the courses, boards and grades an institute offers from its
+ * official web pages. Falls back to the built-in catalogue, with a clear
+ * note, when the web or IntelliSheet-AI cannot be reached. Never throws.
+ */
+export function findInstituteOfferings(
+  institute: string,
+  country = 'India',
+  levelHint?: Level,
+  onStage?: (stage: string) => void,
+): Promise<CatalogueOfferings> {
+  const name = (institute || '').replace(/\s+/g, ' ').trim();
+  const cacheKey = `${name.toLowerCase()}|${country || 'India'}|${levelHint || ''}`;
+  if (name.length < 3) {
+    return Promise.resolve(catalogueOfferings(name, country, levelHint));
+  }
+  const cached = offeringsCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+  // Two fields asking for the same institute share one lookup.
+  const pending = offeringsPending.get(cacheKey);
+  if (pending) return pending;
+
+  const task = lookupInstituteOfferings(name, country, levelHint, cacheKey, onStage).finally(() => {
+    offeringsPending.delete(cacheKey);
+  });
+  offeringsPending.set(cacheKey, task);
+  return task;
+}
+
+async function lookupInstituteOfferings(
+  name: string,
+  country: string,
+  levelHint: Level | undefined,
+  cacheKey: string,
+  onStage?: (stage: string) => void,
+): Promise<CatalogueOfferings> {
+  const report = (stage: string) => {
+    try {
+      onStage?.(stage);
+    } catch {}
+  };
+
+  const fallback = (note: string): CatalogueOfferings => ({
+    ...catalogueOfferings(name, country, levelHint),
+    note,
+    sources: [],
+  });
+
+  report(`Searching for ${name} courses and grades…`);
+  let candidates: SearchResult[] = [];
+  for (const query of buildInstituteQueries(name, country)) {
+    const found = await searchWeb(query);
+    if (found.length > 0) candidates = rankInstituteResults(candidates.concat(found), name);
+    if (candidates.length >= 3) break;
+  }
+  if (candidates.length === 0) {
+    report('Official website not found. Loading the built-in list…');
+    return fallback(EMPTY_NOTE);
+  }
+
+  const toRead = candidates.slice(0, 4);
+  report(toRead.length === 1 ? 'Reading the official website…' : `Reading the top ${toRead.length} official pages…`);
+  let pages: ReadPage[] = [];
+  const seen = new Set<string>();
+  for (const page of await Promise.all(toRead.map((c) => readPage(c.url, c.title)))) {
+    if (!page || seen.has(page.url)) continue;
+    seen.add(page.url);
+    pages.push(page);
+  }
+
+  const childLinks = pickInstituteLinks(pages);
+  if (childLinks.length > 0) {
+    report('Reading the linked course pages…');
+    for (const page of await Promise.all(childLinks.map((c) => readPage(c.url, c.title)))) {
+      if (!page || seen.has(page.url)) continue;
+      seen.add(page.url);
+      pages.push(page);
+    }
+  }
+
+  if (pages.length === 0) {
+    report('Official pages could not be opened. Loading the built-in list…');
+    return fallback(FALLBACK_NOTE);
+  }
+
+  report(`Listing every course and grade offered by ${name}…`);
+  try {
+    const data = await askForJSON(buildInstitutePrompt(name, country, levelHint, pages), INSTITUTE_SYSTEM);
+    const offerings = data ? normalizeOfferings(data, levelHint, pages) : null;
+    if (offerings) {
+      cacheOfferings(cacheKey, offerings);
+      return offerings;
+    }
+    report('No official course list found. Loading the built-in list…');
+    return fallback(EMPTY_NOTE);
+  } catch {
+    report('Official list could not be read. Loading the built-in list…');
+    return fallback(FALLBACK_NOTE);
+  }
 }
 
 // --- Main entry point -------------------------------------------------------

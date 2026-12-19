@@ -185,9 +185,10 @@ async function callChatJson(
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    const reader = res.body?.getReader?.();
     // Some services ignore stream:true and send one plain JSON body.
-    if (!reader || contentType.includes('application/json')) {
+    // Check this before touching the body stream, because a locked reader
+    // would make res.json() reject.
+    if (!res.body || contentType.includes('application/json')) {
       let data: any = null;
       try {
         data = await res.json();
@@ -200,6 +201,7 @@ async function callChatJson(
       return text;
     }
 
+    const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let out = '';

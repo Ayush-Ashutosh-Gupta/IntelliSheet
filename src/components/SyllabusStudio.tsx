@@ -17,6 +17,12 @@ interface SyllabusStudioProps {
   ) => void;
   onBuildAI: (onStage?: (stage: string) => void) => Promise<SyllabusBuildResult>;
   onReset: () => void;
+  /** True while an automatic rebuild runs after the track changes. */
+  busy?: boolean;
+  /** Stage text for the automatic rebuild. */
+  busyStage?: string;
+  /** Error from the automatic rebuild, if it failed. */
+  busyError?: string | null;
 }
 
 const makeId = () => `subj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -29,11 +35,15 @@ const hostOf = (url: string) => {
   }
 };
 
-export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus, source, sources = [], mode, onChange, onBuildAI, onReset }) => {
+export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus, source, sources = [], mode, onChange, onBuildAI, onReset, busy = false, busyStage = '', busyError = null }) => {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const working = loading || busy;
+  const workingStage = loading ? stage : busyStage;
+  const shownError = error || busyError;
 
   const change = (next: SyllabusSubject[], nextSource: 'default' | 'ai' | 'edited' = 'edited') =>
     onChange(next, nextSource, { sources, mode });
@@ -90,6 +100,7 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
   };
 
   const buildWithAI = async () => {
+    if (working) return;
     setLoading(true);
     setError(null);
     setStage('Searching the web for official syllabus pages…');
@@ -119,7 +130,7 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
     : source === 'edited'
       ? 'Edited by you'
       : isOutline
-        ? 'General outline · AI'
+        ? 'General outline · IntelliSheet-AI'
         : 'Built from official web sources';
 
   return (
@@ -142,11 +153,11 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
             <button
               type="button"
               onClick={buildWithAI}
-              disabled={loading}
+              disabled={working}
               className="btn-glass btn-primary px-5 py-3 text-sm"
             >
-              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {loading ? 'Building…' : (syllabus.length > 0 && (source === 'ai' || source === 'edited') ? 'Find my syllabus again' : 'Build my syllabus')}
+              {working ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              {working ? 'Building…' : (syllabus.length > 0 && (source === 'ai' || source === 'edited') ? 'Find my syllabus again' : 'Build my syllabus')}
             </button>
             <button type="button" onClick={onReset} className="btn-glass btn-secondary px-5 py-3 text-sm">
               <RefreshCw className="w-4 h-4" />
@@ -155,21 +166,21 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
           </div>
         </div>
 
-        {loading && (
-          <div className="alert alert-warn text-xs">
+        {working && (
+          <div className="alert alert-warn text-xs" role="status" aria-live="polite">
             <RefreshCw className="w-4 h-4 animate-spin flex-shrink-0" />
-            <span>{stage || 'Working on your syllabus…'}</span>
+            <span>{workingStage || 'Working on your syllabus…'}</span>
           </div>
         )}
 
-        {error && (
+        {shownError && (
           <div className="alert alert-error">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-            <p className="text-sm flex-1">{error}</p>
+            <p className="text-sm flex-1">{shownError}</p>
             <button
               type="button"
               onClick={buildWithAI}
-              disabled={loading}
+              disabled={working}
               className="btn-glass btn-secondary !px-3 !py-1.5 text-xs shrink-0 flex items-center gap-1.5"
             >
               <RefreshCcw className="w-3.5 h-3.5" /> Try again
@@ -181,7 +192,7 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
           <div className="alert alert-warn text-xs">
             <AlertTriangle className="w-4 h-4 flex-shrink-0" />
             <span>
-              <strong>General outline.</strong> No official syllabus page was found online for this track, so this is a general outline written by IntelliSheet-AI. Check your board or university website for the exact syllabus.
+              <strong>General outline.</strong> An official syllabus source could not be reached or found for this track, so this is a general outline written by IntelliSheet-AI. Check your board or university website for the exact syllabus.
             </span>
           </div>
         )}
@@ -189,7 +200,7 @@ export const SyllabusStudio: React.FC<SyllabusStudioProps> = ({ track, syllabus,
         {sources.length > 0 && source !== 'default' && (
           <div className="glass-soft rounded-2xl p-4 space-y-2">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-500 flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5" /> Source links used
+              <Globe className="w-3.5 h-3.5" /> Official source links
             </p>
             <ul className="space-y-1.5">
               {sources.map((item) => {

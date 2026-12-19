@@ -2658,6 +2658,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
                 max="118"
                 value={activeAtom.protons}
                 onChange={e => handleSelectElement(parseInt(e.target.value))}
+                style={{ '--pg-range-ratio': Math.min(1, Math.max(0, (activeAtom.protons - 1) / 117)) } as React.CSSProperties}
                 className="flex-1 accent-rose-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
               />
               <button
@@ -2691,6 +2692,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
                 max="180"
                 value={activeAtom.neutrons}
                 onChange={e => setActiveAtom(prev => ({ ...prev, neutrons: parseInt(e.target.value) }))}
+                style={{ '--pg-range-ratio': Math.min(1, Math.max(0, activeAtom.neutrons / 180)) } as React.CSSProperties}
                 className="flex-1 accent-sky-400 h-2 bg-slate-800 rounded-lg cursor-pointer"
               />
               <button
@@ -2724,6 +2726,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
                 max="118"
                 value={activeAtom.electrons}
                 onChange={e => setActiveAtom(prev => ({ ...prev, electrons: parseInt(e.target.value) }))}
+                style={{ '--pg-range-ratio': Math.min(1, Math.max(0, activeAtom.electrons / 118)) } as React.CSSProperties}
                 className="flex-1 accent-cyan-400 h-2 bg-slate-800 rounded-lg cursor-pointer"
               />
               <button
@@ -2784,6 +2787,7 @@ export const AtomicPlayground: React.FC<AtomicPlaygroundProps> = ({ onClose, onS
             step="0.1"
             value={animSpeed}
             onChange={e => setAnimSpeed(parseFloat(e.target.value))}
+            style={{ '--pg-range-ratio': Math.min(1, Math.max(0, animSpeed / 3)) } as React.CSSProperties}
             className="w-full accent-cyan-400 h-2 bg-slate-800 rounded-lg cursor-pointer"
           />
         </div>

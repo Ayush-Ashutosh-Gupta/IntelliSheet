@@ -165,6 +165,15 @@ const prefsToTrack = (prefs: UserPreferences): TrackFieldsValue => ({
   country: prefs.country || 'India',
 });
 
+// Signature of the starting selection. The automatic syllabus build runs when
+// this changes (or when the user asks for a refresh with the same track).
+const trackAutoSig = (prefs: UserPreferences, nonce: number): string => {
+  const t = prefsToTrack(prefs);
+  return [t.level, t.programme, t.year, t.stream, t.branch, t.specialisation, t.institute, t.country, nonce]
+    .map((part) => String(part || '').trim())
+    .join('|');
+};
+
 const syncLegacy = (prefs: UserPreferences, track: Track): UserPreferences => ({
   ...prefs,
   level: track.level,
@@ -484,7 +493,7 @@ const FallbackNotice = ({ isFallback, message }: { isFallback: boolean, message?
   return (
     <div className="alert alert-warn mb-4 text-xs">
       <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-      {message || "Showing CBSE-equivalent topics — full curriculum mapping coming soon"}
+      {message || "Showing CBSE-equivalent topics. Full curriculum mapping is coming soon."}
     </div>
   );
 };
@@ -3133,6 +3142,14 @@ export default function App() {
     return base;
   });
   const [showSetup, setShowSetup] = useState(false);
+  const [syllabusBuilding, setSyllabusBuilding] = useState(false);
+  const [syllabusStage, setSyllabusStage] = useState('');
+  const [syllabusError, setSyllabusError] = useState<string | null>(null);
+  const [syllabusNonce, setSyllabusNonce] = useState(0);
+  const autoKey = trackAutoSig(userPrefs, syllabusNonce);
+  const autoSigRef = useRef<string | null>(null);
+  if (autoSigRef.current === null) autoSigRef.current = autoKey;
+  const autoRunRef = useRef(0);
   
   const prevBadgesLengthRef = useRef(stats.badges.length);
 
@@ -3167,9 +3184,16 @@ export default function App() {
     if (savedPrefs) {
       try {
         const migrated = migratePreferences(JSON.parse(savedPrefs));
+        // Saved prefs load with the app, so do not rebuild on load; rebuild
+        // only after the student changes the starting selection.
+        autoSigRef.current = trackAutoSig(migrated, 0);
         setUserPrefs(migrated);
         localStorage.setItem('intellisheet_user_prefs', JSON.stringify(migrated));
       } catch {
+        try {
+          const raw = JSON.parse(savedPrefs);
+          autoSigRef.current = trackAutoSig(raw, 0);
+        } catch {}
         setUserPrefs(JSON.parse(savedPrefs));
       }
     } else {
@@ -3182,7 +3206,7 @@ export default function App() {
     localStorage.setItem('intellisheet_intro_seen', 'true');
   };
 
-  const handleSetupComplete = (prefs: UserPreferences) => {
+  const handleSetupComplete = (prefs: UserPreferences, autoRefresh = true) => {
     const prevTrack = prefsToTrack(userPrefs);
     const nextTrack = prefsToTrack(prefs);
     const trackChanged = ['level','programme','year','stream','branch','specialisation','institute','country'].some(
@@ -3196,8 +3220,75 @@ export default function App() {
     }
     setUserPrefs(finalPrefs);
     localStorage.setItem('intellisheet_user_prefs', JSON.stringify(finalPrefs));
+    if (!autoRefresh) {
+      // A manual edit or reset wins over an automatic build in progress.
+      autoRunRef.current += 1;
+      setSyllabusBuilding(false);
+      setSyllabusStage('');
+    } else if (trackChanged || finalPrefs.syllabusSource === 'default') {
+      // Ask the automatic build to fetch fresh curriculum for this selection.
+      setSyllabusNonce((n) => n + 1);
+    }
     setShowSetup(false);
   };
+
+  // Automatic syllabus build: runs after the starting selection settles, so
+  // the student sees the real curriculum without pressing a button.
+  useEffect(() => {
+    if (autoSigRef.current === autoKey) return;
+    autoSigRef.current = autoKey;
+    const track = prefsToTrack(userPrefs);
+    if (!String(track.programme || '').trim() || !String(track.year || '').trim()) {
+      setSyllabusBuilding(false);
+      setSyllabusStage('');
+      return;
+    }
+    let cancelled = false;
+    const runId = ++autoRunRef.current;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      setSyllabusBuilding(true);
+      setSyllabusError(null);
+      setSyllabusStage('Looking for the official curriculum for your selection…');
+      try {
+        const built = await findSyllabusOnline(track, (stage) => {
+          if (!cancelled && autoRunRef.current === runId) setSyllabusStage(stage);
+        });
+        if (cancelled || autoRunRef.current !== runId) return;
+        if (!built || !Array.isArray(built.subjects) || built.subjects.length === 0) {
+          throw new Error('IntelliSheet-AI returned an empty syllabus. Your current syllabus is still saved.');
+        }
+        const subjects: SyllabusSubject[] = built.subjects.map((s, index) => ({
+          id: s.id || `ai-${index}-${Date.now()}`,
+          name: s.name,
+          chapters: s.chapters || [],
+        }));
+        setUserPrefs((prev) => {
+          const next: UserPreferences = {
+            ...prev,
+            syllabus: subjects,
+            syllabusSource: 'ai',
+            syllabusSources: built.sources || [],
+            syllabusMode: built.mode === 'outline' ? 'outline' : 'web',
+          };
+          try { localStorage.setItem('intellisheet_user_prefs', JSON.stringify(next)); } catch {}
+          return next;
+        });
+      } catch (e: any) {
+        if (cancelled || autoRunRef.current !== runId) return;
+        setSyllabusError(e?.message || 'Could not fetch your syllabus right now. Your current syllabus is still saved.');
+      } finally {
+        if (!cancelled && autoRunRef.current === runId) {
+          setSyllabusBuilding(false);
+          setSyllabusStage('');
+        }
+      }
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoKey]);
 
   const buildAISyllabus = async (onStage?: (stage: string) => void): Promise<SyllabusBuildResult> => {
     return findSyllabusOnline(prefsToTrack(userPrefs), onStage);
@@ -3392,9 +3483,12 @@ export default function App() {
             source={userPrefs.syllabusSource || 'default'}
             sources={userPrefs.syllabusSources || []}
             mode={userPrefs.syllabusMode}
-            onChange={(subjects, source, meta) => handleSetupComplete({ ...userPrefs, syllabus: subjects, syllabusSource: source, syllabusSources: meta?.sources ?? userPrefs.syllabusSources ?? [], syllabusMode: meta?.mode ?? userPrefs.syllabusMode })}
+            busy={syllabusBuilding}
+            busyStage={syllabusStage}
+            busyError={syllabusError}
+            onChange={(subjects, source, meta) => { setSyllabusError(null); handleSetupComplete({ ...userPrefs, syllabus: subjects, syllabusSource: source, syllabusSources: meta?.sources ?? userPrefs.syllabusSources ?? [], syllabusMode: meta?.mode ?? userPrefs.syllabusMode }, false); }}
             onBuildAI={buildAISyllabus}
-            onReset={() => handleSetupComplete({ ...userPrefs, syllabus: buildDefaultSyllabus(prefsToTrack(userPrefs)), syllabusSource: 'default', syllabusSources: [], syllabusMode: undefined })}
+            onReset={() => { setSyllabusError(null); handleSetupComplete({ ...userPrefs, syllabus: buildDefaultSyllabus(prefsToTrack(userPrefs)), syllabusSource: 'default', syllabusSources: [], syllabusMode: undefined }, false); }}
           />
           </React.Suspense>
         );
@@ -3551,7 +3645,7 @@ export default function App() {
               isMobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
             )}
           >
-            {/* Liquid glass sidebar wash — no video decode, no large blur layer */}
+            {/* Liquid glass sidebar wash - no video decode, no large blur layer */}
             <div
               className="absolute inset-0 z-0 pointer-events-none"
               style={{

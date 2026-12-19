@@ -201,6 +201,7 @@ const CSlider: React.FC<{ label: string; value: number; min: number; max: number
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
   const decimals = step.toString().split('.')[1]?.length || 0;
   const stepValue = (dir: -1 | 1) => clamp(Number((value + dir * step).toFixed(decimals)));
+  const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
   const [draft, setDraft] = useState(formatNum(value, step));
   useEffect(() => { setDraft(formatNum(value, step)); }, [value, step]);
   const commit = () => {
@@ -231,6 +232,7 @@ const CSlider: React.FC<{ label: string; value: number; min: number; max: number
           value={value}
           onChange={(e) => onChange(Number(e.target.value))}
           className="flex-1 accent-sky-500 h-2 touch-pan-y"
+          style={{ '--pg-range-ratio': ratio } as React.CSSProperties}
           aria-label={label}
         />
         <button
