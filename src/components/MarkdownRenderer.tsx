@@ -10,15 +10,19 @@ import { Check, Copy, Download, FileText } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useTheme } from '../theme';
+import { pullVisualBlocks, renderNoteBlock } from '../note-blocks';
 
 const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
 
 const CREDIT = 'AAG Studios - AAG AI Maniac Builder';
 
 export const downloadAsHTML = (title: string, markdownContent: string) => {
+  // Convert graph and diagram fences into HTML figures first.
+  const visual = pullVisualBlocks(markdownContent);
+
   // Extract display math $$ ... $$ and \[ ... \]
   const displayMaths: string[] = [];
-  let placeholderMd = markdownContent.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
+  let placeholderMd = visual.markdown.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
     displayMaths.push(math);
     return `@@MATH_DISPLAY_${displayMaths.length - 1}@@`;
   });
@@ -70,6 +74,22 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
       parsedBody = parsedBody.split(`@@MATH_INLINE_${idx}@@`).join(`$${math}$`);
     }
   });
+
+  // Restore the rendered graph and diagram figures.
+  visual.html.forEach((figure, idx) => {
+    const placeholder = `@@NOTE_VISUAL_${idx}@@`;
+    const pRegex = new RegExp(`<p>\\s*${placeholder}\\s*<\\/p>`, 'g');
+    if (pRegex.test(parsedBody)) {
+      parsedBody = parsedBody.replace(pRegex, figure);
+    } else {
+      parsedBody = parsedBody.split(placeholder).join(figure);
+    }
+  });
+
+  // Wrap every table so wide tables scroll on small screens.
+  parsedBody = parsedBody
+    .replace(/<table>/g, '<div class="table-scroll"><table>')
+    .replace(/<\/table>/g, '</table></div>');
 
   const fullHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -172,13 +192,46 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
       color: #0369a1;
     }
 
-    table { width: 100%; border-collapse: collapse; margin: 24px 0; font-size: 14px; }
+    .table-scroll { width: 100%; overflow-x: auto; margin: 24px 0; border: 1px solid #cbd5e1; border-radius: 12px; }
 
-    th, td { border: 1px solid #cbd5e1; padding: 12px 16px; text-align: left; }
+    table { width: 100%; border-collapse: collapse; margin: 0; font-size: 14px; }
+
+    th, td { border: 1px solid #cbd5e1; padding: 10px 14px; text-align: left; vertical-align: top; }
+    th:first-child, td:first-child { border-left: none; }
+    th:last-child, td:last-child { border-right: none; }
+    tr:first-child th { border-top: none; }
+    tr:last-child td { border-bottom: none; }
 
     th { background-color: #f8fafc; font-weight: 700; color: #0f172a; }
 
     tr:nth-child(even) { background-color: #f8fafc; }
+
+    .note-visual { margin: 24px 0; padding: 16px; border: 1px solid #cbd5e1; border-radius: 14px; background: #f8fafc; break-inside: avoid; }
+    .note-visual figcaption { font-size: 13px; font-weight: 700; color: #0e7490; margin-bottom: 10px; }
+    .note-visual-scroll { width: 100%; overflow-x: auto; }
+    .note-visual svg { display: block; width: 100%; min-width: 520px; height: auto; font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .nb-grid { stroke: #cbd5e1; stroke-width: 1; }
+    .nb-axis { stroke: #64748b; stroke-width: 1.5; }
+    .nb-axis-label { fill: #475569; font-size: 12px; }
+    .nb-unit { fill: #334155; font-size: 11.5px; font-weight: 600; }
+    .nb-value { fill: #0f172a; font-size: 13px; font-weight: 700; }
+    .nb-cat-label { fill: #334155; font-size: 12.5px; }
+    .nb-pie-label { fill: #ffffff; font-size: 13px; font-weight: 700; stroke: rgba(15, 23, 42, 0.55); stroke-width: 2px; paint-order: stroke; }
+    .nb-legend-label { fill: #334155; font-size: 12.5px; }
+    .nb-legend-value { fill: #0f172a; font-size: 12.5px; font-weight: 600; }
+    .nb-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    .nb-dot { stroke: #ffffff; stroke-width: 2; }
+    .nb-c1 { fill: #0891b2; } .nb-line.nb-c1 { stroke: #0891b2; }
+    .nb-c2 { fill: #7c3aed; } .nb-line.nb-c2 { stroke: #7c3aed; }
+    .nb-c3 { fill: #d97706; } .nb-line.nb-c3 { stroke: #d97706; }
+    .nb-c4 { fill: #059669; } .nb-line.nb-c4 { stroke: #059669; }
+    .nb-c5 { fill: #e11d48; } .nb-line.nb-c5 { stroke: #e11d48; }
+    .nb-c6 { fill: #2563eb; } .nb-line.nb-c6 { stroke: #2563eb; }
+    .nb-edge { fill: none; stroke: #64748b; stroke-width: 1.8; }
+    .nb-arrow-head { fill: #64748b; }
+    .nb-node { fill: #ffffff; stroke: #0891b2; stroke-width: 1.5; }
+    .nb-node-root .nb-node { fill: #e0f2fe; stroke: #0369a1; stroke-width: 2; }
+    .nb-node-label { fill: #0f172a; font-size: 13px; font-weight: 600; }
 
     hr { border: 0; height: 1px; background: #e2e8f0; margin: 32px 0; }
 
@@ -204,6 +257,18 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
     }
 
     .katex-display { margin: 0 !important; }
+
+    @media (max-width: 640px) {
+      body { padding: 16px 10px; }
+      .container { padding: 24px 16px; border-radius: 16px; }
+      .header { flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
+      .header-title { font-size: 20px; }
+      h1 { font-size: 23px; }
+      h2 { font-size: 19px; }
+      p, li { font-size: 14.5px; }
+      .note-visual { padding: 10px; }
+      .note-visual svg { min-width: 520px; }
+    }
 
     @media print {
       body { background: white; padding: 0; }
@@ -241,6 +306,36 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+};
+
+const reactNodeText = (node: React.ReactNode): string => {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(reactNodeText).join('');
+  if (React.isValidElement(node)) return reactNodeText((node.props as { children?: React.ReactNode }).children);
+  return '';
+};
+
+const markdownComponents = {
+  pre({ children }: { children?: React.ReactNode }) {
+    const child = Array.isArray(children) ? children[0] : children;
+    if (React.isValidElement(child)) {
+      const childProps = child.props as { className?: string; children?: React.ReactNode };
+      const match = String(childProps.className || '').match(/language-(graph|diagram)\b/i);
+      if (match) {
+        const result = renderNoteBlock(match[1], reactNodeText(childProps.children));
+        if (!result || result.error || !result.html) return null;
+        return <div className="note-visual-wrap" dangerouslySetInnerHTML={{ __html: result.html }} />;
+      }
+    }
+    return <pre>{children}</pre>;
+  },
+  table({ children }: { children?: React.ReactNode }) {
+    return (
+      <div className="note-table-wrap">
+        <table>{children}</table>
+      </div>
+    );
+  },
 };
 
 const MarkdownRenderer = ({ content, title }: { content: string; title?: string }) => {
@@ -330,6 +425,7 @@ const MarkdownRenderer = ({ content, title }: { content: string; title?: string 
         <ReactMarkdown
           remarkPlugins={[remarkMath, remarkGfm]}
           rehypePlugins={[rehypeKatex]}
+          components={markdownComponents}
         >
           {content}
         </ReactMarkdown>

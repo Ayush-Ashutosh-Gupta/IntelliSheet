@@ -1143,3 +1143,148 @@ body {
   .pg-loading::before { animation: none; }
   .pg-spinner { animation: none; }
 }
+
+/* ---------- Notes: tables, graphs and diagrams ---------- */
+.note-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.25rem 0;
+  border-radius: 0.9rem;
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  background: rgba(2, 6, 23, 0.35);
+  max-width: 100%;
+}
+.light .note-table-wrap {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.6);
+}
+.note-table-wrap table {
+  width: 100%;
+  min-width: 520px;
+  margin: 0 !important;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.note-table-wrap th,
+.note-table-wrap td {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.note-table-wrap th {
+  font-weight: 700;
+  background: rgba(34, 211, 238, 0.1);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.light .note-table-wrap th {
+  background: rgba(6, 182, 212, 0.1);
+}
+.note-table-wrap tr:nth-child(even) td {
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.note-visual-wrap {
+  margin: 1.4rem 0;
+  max-width: 100%;
+}
+.note-visual {
+  margin: 0;
+  padding: 0.9rem 0.9rem 0.7rem;
+  border-radius: 1rem;
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  background: rgba(2, 6, 23, 0.55);
+  overflow: hidden;
+  break-inside: avoid;
+}
+.light .note-visual {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(248, 250, 252, 0.92);
+}
+.note-visual figcaption {
+  margin: 0 0 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #a5f3fc;
+}
+.light .note-visual figcaption {
+  color: #0e7490;
+}
+.note-visual-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.note-visual svg {
+  display: block;
+  width: 100%;
+  min-width: 520px;
+  height: auto;
+  margin: 0 auto;
+  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+.nb-grid { stroke: rgba(148, 163, 184, 0.22); stroke-width: 1; }
+.nb-axis { stroke: #64748b; stroke-width: 1.5; }
+.nb-axis-label { fill: #94a3b8; font-size: 12px; }
+.nb-unit { fill: #cbd5e1; font-size: 11.5px; font-weight: 600; }
+.nb-value { fill: #f8fafc; font-size: 13px; font-weight: 700; }
+.nb-cat-label { fill: #e2e8f0; font-size: 12.5px; }
+.nb-pie-label {
+  fill: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  stroke: rgba(2, 6, 23, 0.55);
+  stroke-width: 2px;
+  paint-order: stroke;
+}
+.nb-legend-label { fill: #e2e8f0; font-size: 12.5px; }
+.nb-legend-value { fill: #f8fafc; font-size: 12.5px; font-weight: 600; }
+.nb-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.nb-dot { stroke: #0b1220; stroke-width: 2; }
+.nb-c1 { fill: #22d3ee; } .nb-line.nb-c1 { stroke: #22d3ee; }
+.nb-c2 { fill: #a855f7; } .nb-line.nb-c2 { stroke: #a855f7; }
+.nb-c3 { fill: #f59e0b; } .nb-line.nb-c3 { stroke: #f59e0b; }
+.nb-c4 { fill: #34d399; } .nb-line.nb-c4 { stroke: #34d399; }
+.nb-c5 { fill: #fb7185; } .nb-line.nb-c5 { stroke: #fb7185; }
+.nb-c6 { fill: #60a5fa; } .nb-line.nb-c6 { stroke: #60a5fa; }
+.nb-edge { fill: none; stroke: #94a3b8; stroke-width: 1.8; }
+.nb-arrow-head { fill: #94a3b8; }
+.nb-node { fill: #0f172a; stroke: #38bdf8; stroke-width: 1.5; }
+.nb-node-root .nb-node { fill: rgba(8, 145, 178, 0.35); stroke: #22d3ee; stroke-width: 2; }
+.nb-node-label { fill: #f8fafc; font-size: 13px; font-weight: 600; }
+.light .nb-grid { stroke: rgba(100, 116, 139, 0.25); }
+.light .nb-axis { stroke: #94a3b8; }
+.light .nb-axis-label { fill: #475569; }
+.light .nb-unit { fill: #334155; }
+.light .nb-value { fill: #0f172a; }
+.light .nb-cat-label { fill: #334155; }
+.light .nb-legend-label { fill: #334155; }
+.light .nb-legend-value { fill: #0f172a; }
+.light .nb-dot { stroke: #ffffff; }
+.light .nb-c1 { fill: #0891b2; } .light .nb-line.nb-c1 { stroke: #0891b2; }
+.light .nb-c2 { fill: #7c3aed; } .light .nb-line.nb-c2 { stroke: #7c3aed; }
+.light .nb-c3 { fill: #d97706; } .light .nb-line.nb-c3 { stroke: #d97706; }
+.light .nb-c4 { fill: #059669; } .light .nb-line.nb-c4 { stroke: #059669; }
+.light .nb-c5 { fill: #e11d48; } .light .nb-line.nb-c5 { stroke: #e11d48; }
+.light .nb-c6 { fill: #2563eb; } .light .nb-line.nb-c6 { stroke: #2563eb; }
+.light .nb-edge { stroke: #64748b; }
+.light .nb-arrow-head { fill: #64748b; }
+.light .nb-node { fill: #ffffff; stroke: #0891b2; }
+.light .nb-node-root .nb-node { fill: #e0f2fe; stroke: #0369a1; }
+.light .nb-node-label { fill: #0f172a; }
+@media (max-width: 640px) {
+  .note-table-wrap table { font-size: 0.84rem; min-width: 560px; }
+  .note-table-wrap th, .note-table-wrap td { padding: 0.55rem 0.65rem; }
+  .note-visual { padding: 0.65rem 0.55rem 0.55rem; }
+  .note-visual svg { min-width: 520px; }
+}
+@media print {
+  .note-visual, .note-table-wrap { break-inside: avoid; }
+}

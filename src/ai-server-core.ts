@@ -206,6 +206,95 @@ export async function tryPool(
   return { ok: false, status: lastStatus || 429, detail: lastDetail, triedKeys };
 }
 
+export const VISION_READ_PROMPT =
+  'Read all the text in this image exactly as written. Keep line breaks, question numbers, option letters, numbers, symbols, tables and equations. ' +
+  'Do not solve anything and do not add comments. Reply with only the text you can read. ' +
+  'If the image has no readable text, reply with only: NO_TEXT';
+
+// Vision model used by the server step for image reading. It can be changed
+// with UNOROUTER_VISION_MODEL.
+export function visionModelFromEnv(env: Record<string, string | undefined>): string {
+  return (env.UNOROUTER_VISION_MODEL || ['qwen2.5-vl-7b-instruct-awq', ':free'].join('')).trim();
+}
+
+// Read text from an image through this pool's keys. One pass per key, no
+// same-key retry, so a slow vision call stays inside the browser timeout.
+export async function tryVisionPool(
+  pool: KeyPool,
+  imageDataUrl: string,
+  model: string,
+  instruction: string = VISION_READ_PROMPT,
+  fetchFn: typeof fetch = fetch,
+): Promise<StepResult> {
+  const triedKeys: number[] = [];
+  if (pool.keys.length === 0 || !model) {
+    return { ok: false, status: 0, detail: 'no keys', triedKeys };
+  }
+  const url = pool.base.endsWith('/chat/completions') ? pool.base : `${pool.base}/chat/completions`;
+  const deadline = Date.now() + 46000;
+  let lastKey = -1;
+  let lastStatus = 0;
+  let lastDetail = 'busy';
+
+  for (let attempt = 0; attempt < pool.keys.length; attempt++) {
+    if (Date.now() >= deadline) { lastDetail = 'timeout'; break; }
+    const idx = pickKey(pool, lastKey, Date.now());
+    if (idx < 0) { lastStatus = lastStatus || 429; break; }
+    lastKey = idx;
+    triedKeys.push(idx);
+    pool.nextIndex = (idx + 1) % pool.keys.length;
+    const perTry = Math.max(5000, Math.min(36000, deadline - Date.now()));
+    try {
+      const res = await fetchFn(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pool.keys[idx]}` },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: instruction },
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+            ],
+          }],
+        }),
+        signal: AbortSignal.timeout(perTry),
+      });
+      const text = await res.text();
+      let data: any = null;
+      try { data = JSON.parse(text); } catch {}
+      if (!res.ok) {
+        lastStatus = res.status;
+        lastDetail = String(data?.error?.message || data?.error || text.slice(0, 200) || `HTTP ${res.status}`);
+        if (res.status === 429 || res.status >= 500) coolKey(pool, idx, parseRetryAfterMs(res.headers));
+        else coolKey(pool, idx, pool.defaultCooldownMs);
+        continue;
+      }
+      const answer = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+      let out = '';
+      if (typeof answer === 'string') out = answer;
+      else if (Array.isArray(answer)) {
+        out = answer.map((p: any) => (typeof p === 'string' ? p : (p?.text || ''))).join('');
+      }
+      if (!out.trim()) {
+        lastStatus = 502;
+        lastDetail = 'empty answer';
+        coolKey(pool, idx, 60000);
+        continue;
+      }
+      pool.cooldownUntil[idx] = 0;
+      return { ok: true, text: out, status: 200, detail: '', triedKeys };
+    } catch (e: any) {
+      const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+      lastStatus = 0;
+      lastDetail = isTimeout ? 'timeout' : 'network error';
+      coolKey(pool, idx, 60000);
+    }
+  }
+  return { ok: false, status: lastStatus || 429, detail: lastDetail, triedKeys };
+}
+
 // Read numbered server keys in order (1 to 5). Blank or missing entries are
 // skipped. Order is kept.
 export function numberedKeys(env: Record<string, string | undefined>, prefix: string): string[] {
