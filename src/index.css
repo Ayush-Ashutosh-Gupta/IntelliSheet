@@ -1279,6 +1279,210 @@ body {
 .light .nb-node { fill: #ffffff; stroke: #0891b2; }
 .light .nb-node-root .nb-node { fill: #e0f2fe; stroke: #0369a1; }
 .light .nb-node-label { fill: #0f172a; }
+/* ---------- Notes: text hierarchy and semantic colours ---------- */
+.note-doc {
+  --note-body: #d4d4d8;
+  --note-strong: #f4f4f5;
+  --note-h1: #f4f4f5;
+  --note-h2: #67e8f9;
+  --note-h3: #e4e4e7;
+  --note-h4: #d4d4d8;
+  --note-key: #7dd3fc;
+  --note-key-bg: rgba(56, 189, 248, 0.15);
+  --note-warn: #fcd34d;
+  --note-warn-bg: rgba(245, 158, 11, 0.16);
+  --note-example: #c4b5fd;
+  --note-example-bg: rgba(139, 92, 246, 0.18);
+  --note-tip: #6ee7b7;
+  --note-tip-bg: rgba(16, 185, 129, 0.16);
+  --note-summary: #5eead4;
+  --note-summary-bg: rgba(20, 184, 166, 0.16);
+  --note-question: #93c5fd;
+  --note-question-bg: rgba(96, 165, 250, 0.14);
+  --note-topic: #67e8f9;
+  --note-topic-bg: rgba(34, 211, 238, 0.14);
+  --note-big: #f8fafc;
+  --note-border: rgba(255, 255, 255, 0.14);
+}
+.light .note-doc,
+body.light .note-doc {
+  --note-body: #334155;
+  --note-strong: #0f172a;
+  --note-h1: #0f172a;
+  --note-h2: #0369a1;
+  --note-h3: #1e293b;
+  --note-h4: #334155;
+  --note-key: #0369a1;
+  --note-key-bg: rgba(2, 132, 199, 0.1);
+  --note-warn: #9a3412;
+  --note-warn-bg: rgba(234, 88, 12, 0.12);
+  --note-example: #6d28d9;
+  --note-example-bg: rgba(124, 58, 237, 0.1);
+  --note-tip: #047857;
+  --note-tip-bg: rgba(5, 150, 105, 0.12);
+  --note-summary: #0f766e;
+  --note-summary-bg: rgba(13, 148, 136, 0.1);
+  --note-question: #1d4ed8;
+  --note-question-bg: rgba(37, 99, 235, 0.09);
+  --note-topic: #0e7490;
+  --note-topic-bg: rgba(8, 145, 178, 0.1);
+  --note-big: #0f172a;
+  --note-border: rgba(15, 23, 42, 0.14);
+}
+.note-doc p,
+.note-doc li,
+.note-doc td {
+  color: var(--note-body);
+}
+.note-doc strong {
+  color: var(--note-strong);
+  font-weight: 700;
+}
+.note-doc .note-h {
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  scroll-margin-top: 96px;
+  text-transform: none;
+}
+.note-doc .note-h1 {
+  font-size: 2.05rem;
+  font-weight: 800;
+  color: var(--note-h1);
+  margin: 1.5rem 0 1rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 2px solid var(--note-border);
+}
+.note-doc .note-h2 {
+  font-size: 1.5rem;
+  font-weight: 750;
+  color: var(--note-h2);
+  margin: 2rem 0 0.85rem;
+  padding: 0 0 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--note-border);
+  border-left: 4px solid var(--note-h2);
+  border-radius: 2px;
+}
+.note-doc .note-h3 {
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--note-h3);
+  margin: 1.4rem 0 0.6rem;
+}
+.note-doc .note-h4 {
+  font-size: 1.04rem;
+  font-weight: 650;
+  color: var(--note-h4);
+  margin: 1.1rem 0 0.45rem;
+}
+.note-doc .note-sub {
+  padding: 0.18rem 0.6rem;
+  border-left: 3px solid var(--note-border);
+  border-radius: 0 0.55rem 0.55rem 0;
+}
+.note-doc .note-style-definition {
+  color: var(--note-key);
+  background: var(--note-key-bg);
+  border-left-color: var(--note-key);
+}
+.note-doc .note-style-example {
+  color: var(--note-example);
+  background: var(--note-example-bg);
+  border-left-color: var(--note-example);
+}
+.note-doc .note-style-pitfall {
+  color: var(--note-warn);
+  background: var(--note-warn-bg);
+  border-left-color: var(--note-warn);
+}
+.note-doc .note-style-question {
+  color: var(--note-question);
+  background: var(--note-question-bg);
+  border-left-color: var(--note-question);
+}
+.note-doc .note-style-summary {
+  color: var(--note-summary);
+  background: var(--note-summary-bg);
+  border-left-color: var(--note-summary);
+}
+.note-doc .note-style-tip {
+  color: var(--note-tip);
+  background: var(--note-tip-bg);
+  border-left-color: var(--note-tip);
+}
+.note-doc .note-style-topic {
+  color: var(--note-topic);
+  background: var(--note-topic-bg);
+  border-left-color: var(--note-topic);
+}
+.note-doc .note-style-concept {
+  color: var(--note-key);
+}
+.note-doc .note-style-fact {
+  color: var(--note-key);
+}
+.note-doc .note-sem {
+  padding: 0.04em 0.32em;
+  border-radius: 0.38em;
+  font-weight: 600;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.note-doc .note-key { color: var(--note-key); background: var(--note-key-bg); }
+.note-doc .note-warn { color: var(--note-warn); background: var(--note-warn-bg); }
+.note-doc .note-example { color: var(--note-example); background: var(--note-example-bg); }
+.note-doc .note-tip { color: var(--note-tip); background: var(--note-tip-bg); }
+.note-doc .note-summary { color: var(--note-summary); background: var(--note-summary-bg); }
+.note-doc .note-big {
+  display: inline;
+  padding: 0;
+  background: transparent;
+  color: var(--note-big);
+  font-size: 1.12em;
+  font-weight: 700;
+  line-height: 1.55;
+}
+.note-doc .note-lead { color: var(--note-big); }
+.note-doc .note-underline {
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--note-key);
+  font-weight: 550;
+}
+.note-doc blockquote p { color: inherit; }
+
+@media (max-width: 640px) {
+  .note-doc .note-h1 { font-size: 1.65rem; }
+  .note-doc .note-h2 { font-size: 1.28rem; }
+  .note-doc .note-h3 { font-size: 1.08rem; }
+}
+@media print {
+  .note-doc {
+    --note-body: #334155;
+    --note-strong: #0f172a;
+    --note-h1: #0f172a;
+    --note-h2: #0369a1;
+    --note-h3: #1e293b;
+    --note-h4: #334155;
+    --note-key: #0369a1;
+    --note-key-bg: rgba(2, 132, 199, 0.1);
+    --note-warn: #9a3412;
+    --note-warn-bg: rgba(234, 88, 12, 0.12);
+    --note-example: #6d28d9;
+    --note-example-bg: rgba(124, 58, 237, 0.1);
+    --note-tip: #047857;
+    --note-tip-bg: rgba(5, 150, 105, 0.12);
+    --note-summary: #0f766e;
+    --note-summary-bg: rgba(13, 148, 136, 0.1);
+    --note-question: #1d4ed8;
+    --note-question-bg: rgba(37, 99, 235, 0.09);
+    --note-topic: #0e7490;
+    --note-topic-bg: rgba(8, 145, 178, 0.1);
+    --note-big: #0f172a;
+    --note-border: rgba(15, 23, 42, 0.14);
+  }
+}
 @media (max-width: 640px) {
   .note-table-wrap table { font-size: 0.84rem; min-width: 560px; }
   .note-table-wrap th, .note-table-wrap td { padding: 0.55rem 0.65rem; }

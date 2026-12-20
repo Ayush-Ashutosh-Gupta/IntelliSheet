@@ -74,6 +74,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { generateWithProviders, readImageWithAI, AI_BUSY_MESSAGE } from './providers';
 import { readUploadFile, UPLOAD_ACCEPT, MAX_UPLOAD_MB, type UploadReadResult } from './file-reader';
 import { buildNotesPrompt, ensureNotesComplete } from './note-blocks';
+import { describeSegregation, segregateNotes, type NoteSegregation } from './note-segregator';
 // The syllabus screen loads only when a user opens it, so its code stays
 // out of the first-load chunk.
 const SyllabusStudio = React.lazy(() =>
@@ -2513,8 +2514,90 @@ const AIResearcher = ({ onComplete }: { onComplete: (data: any) => void }) => {
   );
 };
 
+const segregationForItem = (item: HistoryItem): NoteSegregation | null => {
+  const content = item.data?.content || item.data?.result;
+  if (typeof content !== 'string' || !content.trim()) return null;
+  const seg = segregateNotes(content);
+  return seg.sections.length > 0 ? seg : null;
+};
+
+const NoteSegregatorPanel = ({ segregation }: { segregation: NoteSegregation }) => {
+  const jumpTo = (id: string) => {
+    const target = document.getElementById(id);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  return (
+    <GlassCard className="p-5 space-y-4 no-print">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <ListChecks className="w-4 h-4 text-cyan-400" />
+          <span className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-500 dark:text-cyan-300">
+            Note Segregator
+          </span>
+        </div>
+        <span className="text-[11px] font-semibold theme-subtext">
+          {describeSegregation(segregation)} · {segregation.stats.readingMinutes} min read
+        </span>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => jumpTo(segregation.titleId)}
+        className="text-left text-sm font-bold theme-heading hover:text-cyan-500 transition-colors break-words [overflow-wrap:anywhere]"
+      >
+        {segregation.plainTitle}
+      </button>
+
+      <div className="flex flex-wrap gap-2">
+        {segregation.groups.map((group) => (
+          <span
+            key={group.label}
+            className="px-2.5 py-1 rounded-full text-[11px] font-bold border border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-200"
+          >
+            {group.label}
+          </span>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {segregation.sections.map((section) => (
+          <div key={`${section.key}-${section.startLine}`} className="rounded-xl glass-soft p-3 space-y-2">
+            <button
+              type="button"
+              onClick={() => jumpTo(section.id)}
+              className="w-full text-left text-sm font-bold theme-heading hover:text-cyan-500 transition-colors"
+            >
+              {section.plainTitle}
+            </button>
+            {section.topics.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {section.topics.map((topic) => (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    onClick={() => jumpTo(topic.id)}
+                    title={topic.plainLabel}
+                    className="max-w-full truncate px-2 py-0.5 rounded-lg text-[11px] font-semibold border border-white/10 text-zinc-500 dark:text-zinc-400 hover:text-cyan-500 hover:border-cyan-500/40 transition-colors"
+                  >
+                    {topic.plainLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </GlassCard>
+  );
+};
+
 const HistoryView = ({ history }: { history: HistoryItem[] }) => {
   const [selectedItem, setSelectedItem] = useState<HistoryItem | null>(null);
+  const selectedContent = selectedItem?.data?.content || selectedItem?.data?.result;
+  const selectedSegregation = selectedItem && typeof selectedContent === 'string'
+    ? segregationForItem(selectedItem)
+    : null;
 
   if (selectedItem) {
     return (
@@ -2525,6 +2608,7 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
           </NeonButton>
           <div className="text-lg sm:text-xl font-bold theme-heading flex-1 min-w-0 text-right break-words [overflow-wrap:anywhere]">{selectedItem.title}</div>
         </div>
+        {selectedSegregation && <NoteSegregatorPanel segregation={selectedSegregation} />}
         <GlassCard className="p-6">
           {selectedItem.data?.content || selectedItem.data?.result ? (
             <MarkdownRenderer content={selectedItem.data.content || selectedItem.data.result} />
@@ -2608,7 +2692,9 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
             <p className="text-zinc-500">Your generated materials will appear here.</p>
           </GlassCard>
         ) : (
-          history.map((item) => (
+          history.map((item) => {
+            const segregation = segregationForItem(item);
+            return (
             <motion.div key={item.id} layout>
               <GlassCard 
                 className="p-6 hover:border-cyan-500/30 cursor-pointer transition-all group"
@@ -2627,16 +2713,35 @@ const HistoryView = ({ history }: { history: HistoryItem[] }) => {
                     <div className="w-12 h-12 rounded-xl glass-soft flex items-center justify-center group-hover:bg-cyan-500/10 transition-colors shrink-0">
                       <History className="w-6 h-6 text-zinc-400 group-hover:text-cyan-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h4 className="font-bold text-white group-hover:text-cyan-400 transition-colors break-words [overflow-wrap:anywhere]">{item.title}</h4>
                       <p className="text-xs theme-subtext font-bold uppercase tracking-widest mt-1">{item.module} • {new Date(item.timestamp).toLocaleDateString()}</p>
+                      {segregation && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-200">
+                            {describeSegregation(segregation)}
+                          </span>
+                          {segregation.sections.slice(0, 3).map((section) => (
+                            <span
+                              key={`${section.key}-${section.startLine}`}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-white/10 text-zinc-500 dark:text-zinc-400"
+                            >
+                              {section.label}
+                            </span>
+                          ))}
+                          {segregation.sections.length > 3 && (
+                            <span className="text-[10px] font-semibold theme-subtext">+{segregation.sections.length - 3} more</span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <ChevronRight className="w-5 h-5 text-zinc-600 group-hover:text-cyan-400 transition-all group-hover:translate-x-1" />
                 </div>
               </GlassCard>
             </motion.div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

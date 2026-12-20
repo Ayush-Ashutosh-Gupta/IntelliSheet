@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import remarkMath from 'remark-math';
 import remarkGfm from 'remark-gfm';
 import rehypeKatex from 'rehype-katex';
@@ -11,10 +11,196 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useTheme } from '../theme';
 import { pullVisualBlocks, renderNoteBlock } from '../note-blocks';
+import {
+  classifyNoteHeading,
+  parseNoteHeadings,
+  stripNoteMarkdown,
+  type NoteSectionKey,
+} from '../note-segregator';
 
 const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
 
 const CREDIT = 'AAG Studios - AAG AI Maniac Builder';
+
+const escapeHTML = (value: string) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const renderInlineEmphasis = (value: string): string =>
+  escapeHTML(value)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+
+const NOTE_SEMANTIC_RE = /\[\[(key|warn|example|tip|big|summary):\s*([\s\S]*?)\]\]|\+\+([\s\S]+?)\+\+/gi;
+
+const noteMarked = new Marked({ gfm: true, breaks: false });
+noteMarked.use({
+  extensions: [
+    {
+      name: 'noteInline',
+      level: 'inline',
+      start(src: string) {
+        const match = src.match(/\[\[(?:key|warn|example|tip|big|summary):|\+\+/i);
+        return match ? match.index : undefined;
+      },
+      tokenizer(src: string) {
+        const match = src.match(/^\[\[(key|warn|example|tip|big|summary):\s*([\s\S]*?)\]\]/i) || src.match(/^\+\+([\s\S]+?)\+\+/);
+        if (!match) return undefined;
+        if (match.length > 2 && match[1] && match[2] !== undefined) {
+          return { type: 'noteInline', raw: match[0], kind: match[1].toLowerCase(), text: match[2] };
+        }
+        return { type: 'noteInline', raw: match[0], kind: 'underline', text: match[1] };
+      },
+      renderer(token) {
+        const data = token as unknown as { kind?: string; text?: string };
+        const kind = data.kind || 'key';
+        const text = data.text || '';
+        if (kind === 'underline') {
+          return `<u class="note-underline">${renderInlineEmphasis(text)}</u>`;
+        }
+        if (kind === 'big') {
+          return `<span class="note-sem note-big note-lead">${renderInlineEmphasis(text)}</span>`;
+        }
+        return `<span class="note-sem note-${kind}">${renderInlineEmphasis(text)}</span>`;
+      },
+    },
+  ],
+});
+
+interface AstNode {
+  type?: string;
+  depth?: number;
+  value?: string;
+  children?: AstNode[];
+  data?: Record<string, unknown>;
+}
+
+function noteSlug(value: string, fallback: string): string {
+  const base = stripNoteMarkdown(value)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return base || fallback;
+}
+
+function plainAstText(node: AstNode): string {
+  if (typeof node.value === 'string') return node.value;
+  return (node.children || []).map(plainAstText).join('');
+}
+
+export function remarkNoteEnhance() {
+  return (tree: AstNode) => {
+    const usedIds = new Set<string>();
+    let currentSection: NoteSectionKey | undefined;
+
+    const makeId = (text: string, fallback: string) => {
+      const base = noteSlug(text, fallback);
+      let id = base;
+      let n = 2;
+      while (usedIds.has(id)) {
+        id = `${base}-${n}`;
+        n += 1;
+      }
+      usedIds.add(id);
+      return id;
+    };
+
+    const splitInline = (text: string): AstNode[] => {
+      const out: AstNode[] = [];
+      let last = 0;
+      const re = new RegExp(NOTE_SEMANTIC_RE.source, 'gi');
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(text)) !== null) {
+        if (match.index > last) out.push({ type: 'text', value: text.slice(last, match.index) });
+        if (match[3] !== undefined) {
+          out.push({
+            type: 'underline',
+            data: { hName: 'u', hProperties: { className: 'note-underline' } },
+            children: [{ type: 'text', value: match[3] }],
+          });
+        } else {
+          const kind = (match[1] || 'key').toLowerCase();
+          out.push({
+            type: 'span',
+            data: {
+              hName: 'span',
+              hProperties: { className: kind === 'big' ? 'note-sem note-big note-lead' : `note-sem note-${kind}` },
+            },
+            children: [{ type: 'text', value: match[2] || '' }],
+          });
+        }
+        last = re.lastIndex;
+      }
+      if (last < text.length) out.push({ type: 'text', value: text.slice(last) });
+      return out.length > 0 ? out : [{ type: 'text', value: text }];
+    };
+
+    const transformChildren = (node: AstNode): AstNode[] => {
+      if (!node.children) return [];
+      const next: AstNode[] = [];
+      node.children.forEach((child) => {
+        if (child.type === 'text' && typeof child.value === 'string') {
+          next.push(...splitInline(child.value));
+          return;
+        }
+        if (child.type === 'heading') {
+          next.push(enhanceHeading(child));
+          return;
+        }
+        if (!child.children || ['code', 'inlineCode', 'math', 'inlineMath'].includes(String(child.type))) {
+          next.push(child);
+          return;
+        }
+        next.push({ ...child, children: transformChildren(child) });
+      });
+      return next;
+    };
+
+    const enhanceHeading = (node: AstNode): AstNode => {
+      const level = Math.min(4, Math.max(1, node.depth || 1));
+      const inner = node.children ? transformChildren({ ...node, children: node.children }) : [];
+      const text = inner.map(plainAstText).join('').trim();
+      const info = classifyNoteHeading(text, level, level > 2 ? currentSection : undefined);
+      if (level === 2) currentSection = info.sectionKey;
+      const fallback = level === 1 ? 'note-title' : level === 2 ? 'section' : 'subheading';
+      const classes = [
+        'note-h',
+        `note-h${level}`,
+        info.kind === 'title' ? 'note-title' : info.kind === 'section' ? 'note-section' : 'note-sub',
+        `note-style-${info.style}`,
+      ];
+      if (level === 2 && info.sectionKey) classes.push(`note-sec-${info.sectionKey}`);
+      const existing = (node.data || {}) as { hProperties?: Record<string, unknown> };
+      return {
+        ...node,
+        children: inner,
+        data: {
+          ...(node.data || {}),
+          hProperties: {
+            ...(existing.hProperties || {}),
+            id: makeId(text, fallback),
+            className: classes.join(' '),
+          },
+        },
+      };
+    };
+
+    if (tree.children) {
+      const processed: AstNode[] = [];
+      tree.children.forEach((child) => {
+        if (child.type === 'heading') processed.push(enhanceHeading(child));
+        else if (child.children && !['code', 'math'].includes(String(child.type))) {
+          processed.push({ ...child, children: transformChildren(child) });
+        } else processed.push(child);
+      });
+      tree.children = processed;
+    }
+  };
+}
 
 export const downloadAsHTML = (title: string, markdownContent: string) => {
   // Convert graph and diagram fences into HTML figures first.
@@ -44,10 +230,34 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
 
   let parsedBody = '';
   try {
-    parsedBody = marked.parse(placeholderMd) as string;
+    parsedBody = noteMarked.parse(placeholderMd) as string;
   } catch (e) {
-    parsedBody = placeholderMd.replace(/\n/g, '<br/>');
+    parsedBody = escapeHTML(placeholderMd).replace(/\n/g, '<br/>');
   }
+
+  // Give every heading the same hierarchy classes and anchor ids as the app.
+  const exportedHeadings = parseNoteHeadings(markdownContent);
+  let exportSection: NoteSectionKey | undefined;
+  let headingIndex = 0;
+  parsedBody = parsedBody.replace(/<h([1-4])>([\s\S]*?)<\/h\1>/g, (_full, rawLevel: string, innerHtml: string) => {
+    const level = Math.min(4, Math.max(1, Number(rawLevel) || 1));
+    const text = innerHtml.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+    const parsed = exportedHeadings[headingIndex];
+    headingIndex += 1;
+    const info = parsed && parsed.level === level
+      ? { kind: parsed.kind, style: parsed.style, sectionKey: parsed.sectionKey ?? classifyNoteHeading(text, level, level > 2 ? exportSection : undefined).sectionKey }
+      : classifyNoteHeading(text, level, level > 2 ? exportSection : undefined);
+    if (level === 2) exportSection = info.sectionKey;
+    const classes = [
+      'note-h',
+      `note-h${level}`,
+      info.kind === 'title' ? 'note-title' : info.kind === 'section' ? 'note-section' : 'note-sub',
+      `note-style-${info.style}`,
+      level === 2 && info.sectionKey ? `note-sec-${info.sectionKey}` : '',
+    ].filter(Boolean).join(' ');
+    const id = parsed && parsed.level === level ? parsed.id : noteSlug(text, level === 1 ? 'note-title' : 'section');
+    return `<h${level} id="${escapeHTML(id)}" class="${classes}">${innerHtml}</h${level}>`;
+  });
 
   // Restore & pre-render display math with KaTeX
   displayMaths.forEach((math, idx) => {
@@ -96,7 +306,7 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} - IntelliSheet</title>
+  <title>${escapeHTML(title)} - IntelliSheet</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
   <style>
     *, *::before, *::after { box-sizing: border-box; }
@@ -258,13 +468,158 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
 
     .katex-display { margin: 0 !important; }
 
+    :root {
+      color-scheme: light dark;
+      --note-body: #334155;
+      --note-strong: #0f172a;
+      --note-muted: #64748b;
+      --note-h1: #0f172a;
+      --note-h2: #0369a1;
+      --note-h3: #1e293b;
+      --note-h4: #334155;
+      --note-key: #0369a1;
+      --note-key-bg: rgba(2, 132, 199, 0.10);
+      --note-warn: #9a3412;
+      --note-warn-bg: rgba(234, 88, 12, 0.12);
+      --note-example: #6d28d9;
+      --note-example-bg: rgba(124, 58, 237, 0.10);
+      --note-tip: #047857;
+      --note-tip-bg: rgba(5, 150, 105, 0.12);
+      --note-summary: #0f766e;
+      --note-summary-bg: rgba(13, 148, 136, 0.10);
+      --note-big: #0f172a;
+      --note-question: #1d4ed8;
+      --note-topic: #0e7490;
+      --note-border: #cbd5e1;
+      --note-surface: #f8fafc;
+    }
+
+    .content { display: block; }
+    .content p, .content li, .content td { color: var(--note-body); }
+    .content strong { color: var(--note-strong); font-weight: 700; }
+    .content em { font-style: italic; }
+    .content .note-h { line-height: 1.3; letter-spacing: -0.015em; scroll-margin-top: 20px; }
+    .content .note-h1, .content h1.note-h1 {
+      font-size: 30px; font-weight: 800; color: var(--note-h1);
+      margin: 30px 0 14px; padding-bottom: 10px; border-bottom: 2px solid var(--note-border);
+    }
+    .content .note-h2, .content h2.note-h2 {
+      font-size: 22px; font-weight: 750; color: var(--note-h2);
+      margin: 30px 0 12px; padding: 0 0 8px 12px;
+      border-bottom: 1px solid var(--note-border); border-left: 4px solid var(--note-h2);
+      border-radius: 2px;
+    }
+    .content .note-h3, .content h3.note-h3 {
+      font-size: 17.5px; font-weight: 700; color: var(--note-h3); margin: 22px 0 9px;
+    }
+    .content .note-h4, .content h4.note-h4 {
+      font-size: 15.5px; font-weight: 650; color: var(--note-h4); margin: 18px 0 7px;
+      text-transform: none;
+    }
+    .content .note-sub { padding-left: 10px; border-left: 3px solid var(--note-border); border-radius: 2px; }
+    .content .note-style-definition { border-left-color: var(--note-key); }
+    .content .note-style-example { border-left-color: var(--note-example); }
+    .content .note-style-pitfall { border-left-color: var(--note-warn); }
+    .content .note-style-question { border-left-color: var(--note-question); }
+    .content .note-style-summary { border-left-color: var(--note-summary); }
+    .content .note-style-tip { border-left-color: var(--note-tip); }
+    .content .note-style-topic { border-left-color: var(--note-topic); }
+    .content .note-style-definition, .content .note-style-concept {
+      color: var(--note-key); background: var(--note-key-bg); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-example {
+      color: var(--note-example); background: var(--note-example-bg); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-pitfall {
+      color: var(--note-warn); background: var(--note-warn-bg); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-question {
+      color: var(--note-question); background: rgba(37, 99, 235, 0.09); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-summary {
+      color: var(--note-summary); background: var(--note-summary-bg); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-tip {
+      color: var(--note-tip); background: var(--note-tip-bg); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-topic {
+      color: var(--note-topic); background: rgba(8, 145, 178, 0.10); border-radius: 0 8px 8px 0; padding: 4px 10px;
+    }
+    .content .note-style-fact { color: var(--note-key); }
+    .content .note-sem {
+      padding: 0.04em 0.32em; border-radius: 0.38em; font-weight: 600;
+      -webkit-box-decoration-break: clone; box-decoration-break: clone;
+    }
+    .content .note-key { color: var(--note-key); background: var(--note-key-bg); }
+    .content .note-warn { color: var(--note-warn); background: var(--note-warn-bg); }
+    .content .note-example { color: var(--note-example); background: var(--note-example-bg); }
+    .content .note-tip { color: var(--note-tip); background: var(--note-tip-bg); }
+    .content .note-summary { color: var(--note-summary); background: var(--note-summary-bg); }
+    .content .note-big {
+      color: var(--note-big); background: transparent; font-size: 1.12em; font-weight: 700; line-height: 1.55;
+      padding: 0;
+    }
+    .content .note-big { display: inline; }
+    .content .note-lead { color: var(--note-big); }
+    .content .note-underline {
+      text-decoration-line: underline; text-decoration-style: solid; text-decoration-thickness: 2px;
+      text-underline-offset: 3px; text-decoration-color: var(--note-key); font-weight: 550;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body { background-color: #09090b; color: #d4d4d8; }
+      .container { background: #111114; border-color: rgba(255, 255, 255, 0.10); box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.45); }
+      .header { border-bottom-color: #22d3ee; }
+      .header-title { color: #f4f4f5; }
+      .header-badge { background: rgba(6, 182, 212, 0.16); color: #67e8f9; border-color: rgba(103, 232, 249, 0.35); }
+      p, ul, ol, li, td { color: #d4d4d8; }
+      h1, h2, h3, h4 { color: #f4f4f5; }
+      code { background: #1c1c22; color: #67e8f9; border-color: rgba(255, 255, 255, 0.10); }
+      pre { background: #09090b; border-color: rgba(255, 255, 255, 0.10); }
+      blockquote { background: rgba(6, 182, 212, 0.10); border-left-color: #22d3ee; color: #a5f3fc; }
+      .table-scroll, table, th, td { border-color: rgba(255, 255, 255, 0.12); }
+      th { background-color: rgba(255, 255, 255, 0.05); color: #f4f4f5; }
+      tr:nth-child(even) { background-color: rgba(255, 255, 255, 0.03); }
+      .note-visual, .math-display-wrapper { background: #16161b; border-color: rgba(255, 255, 255, 0.10); }
+      .note-visual figcaption { color: #67e8f9; }
+      hr { background: rgba(255, 255, 255, 0.10); }
+      .footer { border-top-color: rgba(255, 255, 255, 0.10); color: #a1a1aa; }
+      :root {
+        --note-body: #d4d4d8;
+        --note-strong: #f4f4f5;
+        --note-muted: #a1a1aa;
+        --note-h1: #f4f4f5;
+        --note-h2: #67e8f9;
+        --note-h3: #e4e4e7;
+        --note-h4: #d4d4d8;
+        --note-key: #7dd3fc;
+        --note-key-bg: rgba(56, 189, 248, 0.15);
+        --note-warn: #fcd34d;
+        --note-warn-bg: rgba(245, 158, 11, 0.16);
+        --note-example: #c4b5fd;
+        --note-example-bg: rgba(139, 92, 246, 0.18);
+        --note-tip: #6ee7b7;
+        --note-tip-bg: rgba(16, 185, 129, 0.16);
+        --note-summary: #5eead4;
+        --note-summary-bg: rgba(20, 184, 166, 0.16);
+        --note-big: #f4f4f5;
+        --note-question: #93c5fd;
+        --note-topic: #67e8f9;
+        --note-border: rgba(255, 255, 255, 0.14);
+        --note-surface: #16161b;
+      }
+      .content .note-style-question { background: rgba(96, 165, 250, 0.14); }
+      .content .note-style-topic { background: rgba(34, 211, 238, 0.14); }
+    }
+
     @media (max-width: 640px) {
       body { padding: 16px 10px; }
       .container { padding: 24px 16px; border-radius: 16px; }
       .header { flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
       .header-title { font-size: 20px; }
-      h1 { font-size: 23px; }
-      h2 { font-size: 19px; }
+      h1, .content .note-h1 { font-size: 24px; }
+      h2, .content .note-h2 { font-size: 19px; }
+      .content .note-h3 { font-size: 16px; }
       p, li { font-size: 14.5px; }
       .note-visual { padding: 10px; }
       .note-visual svg { min-width: 520px; }
@@ -280,7 +635,7 @@ export const downloadAsHTML = (title: string, markdownContent: string) => {
 <body>
   <div class="container">
     <div class="header">
-      <h1 class="header-title" style="margin:0; border:none; padding:0;">${title}</h1>
+      <h1 class="header-title" style="margin:0; border:none; padding:0;">${escapeHTML(title)}</h1>
       <span class="header-badge">IntelliSheet</span>
     </div>
 
@@ -416,14 +771,14 @@ const MarkdownRenderer = ({ content, title }: { content: string; title?: string 
 
       <div
         className={cn(
-          'prose max-w-none break-words transition-colors duration-300',
+          'note-doc prose max-w-none break-words transition-colors duration-300',
           theme === 'dark'
             ? 'prose-invert prose-p:text-zinc-300 prose-headings:text-cyan-400 prose-a:text-cyan-400 prose-strong:text-white prose-code:text-cyan-300 prose-pre:bg-zinc-950 prose-pre:border prose-pre:border-white/10 prose-td:border-white/10 prose-th:border-white/10 prose-table:border-white/10 prose-table:border'
             : 'prose-slate prose-p:text-slate-800 prose-headings:text-cyan-800 prose-a:text-cyan-700 prose-strong:text-slate-900 prose-code:text-cyan-800 prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-pre:border prose-pre:border-slate-800 prose-td:border-slate-300 prose-th:border-slate-300 prose-table:border-slate-300 prose-table:border'
         )}
       >
         <ReactMarkdown
-          remarkPlugins={[remarkMath, remarkGfm]}
+          remarkPlugins={[remarkMath, remarkGfm, remarkNoteEnhance]}
           rehypePlugins={[rehypeKatex]}
           components={markdownComponents}
         >

@@ -823,19 +823,32 @@ ${context}
 
 MANDATORY OUTPUT RULES
 - Return only the notes in Markdown. No greeting, no closing note, and never mention these rules.
-- Every note MUST contain all nine numbered sections below, with the exact headings, in this order. A missing section makes the notes unusable.
+- Start with one title line as \`# <Short chapter title>\`.
+- Every note MUST contain all nine numbered sections below, with the exact \`##\` headings, in this order. A missing section makes the notes unusable.
+- Use sub-headings only as \`###\` lines and follow the exact sub-heading style given for each section. Do not add extra \`#\` or \`##\` headings.
 - Use real, accurate subject content for this topic. Never write placeholders such as "add here", "TODO", "varies" or "relevant content".
 - Write in clear, simple English. Use LaTeX $...$ or $$...$$ for all mathematics.
 - Keep explanations tight and information-dense (about 1200 to 1800 words plus tables and visuals) so the reply is never cut short. Finish every section completely.
 
+TEXT HIERARCHY AND STYLE RULES
+- Bold key terms with **term**, italicise emphasis or contrasts with *word*, and underline a critical rule or final result with ++text++.
+- Semantic inline markers (use them across the note, never inside headings):
+  - [[key: key term or definition to remember]] for key terms and core rules.
+  - [[warn: warning, trap or common mistake]] for warnings and pitfalls.
+  - [[example: small example or analogy]] for examples.
+  - [[tip: exam tip or shortcut]] for exam tips and memory hooks.
+  - [[big: key point to remember]] for one-line key points that should stand out larger than normal explanation text.
+- Keep body text normal size, and use [[big: ...]] only for the most important takeaway in a paragraph or section.
+- Use these heading styles consistently: \`### Definition: <term>\` for definitions, \`### Example N: <title>\` for worked examples, \`### Pitfall: <title>\` for common pitfalls, \`### QN. <question>\` for important questions, \`### Summary: <title>\` for summaries and quick revision, and \`### Exam tip: <title>\` for exam tips. Important topics and important questions keep their own section heading styles.
+
 ## 1. Important Topics
-A bullet list of 6 to 10 most important topics from the chapter(s). Each bullet must use **Topic name** followed by one line on why it matters in exams.
+A bullet list of 6 to 10 most important topics from the chapter(s). Each bullet must use \`- **Topic name:**\` followed by one line on why it matters in exams. Mark the most important term in each line with [[key: ...]].
 
 ## 2. Key Concepts
-Deep explanations of every core concept using short paragraphs and bullets. Then add a Markdown table with columns Concept | Meaning | Key formula or rule | Exam tip and at least 4 rows. Use real pipes and a header separator line.
+Deep explanations of every core concept using short paragraphs, bullets and consistent \`### Definition: <term>\` sub-headings. Then add a Markdown table with columns Concept | Meaning | Key formula or rule | Exam tip and at least 4 rows. Use real pipes and a header separator line. Use [[big: ...]] for the single most important takeaway per concept and [[example: ...]] for a quick example.
 
 ## 3. Formula Sheet and Key Facts
-A Markdown table of all formulas, laws, values and must-remember facts with columns Formula or Fact | What each symbol means | When to use it (use Key fact | Explanation | Example if the topic has no formulas). Follow it with memory tricks or mnemonics.
+A Markdown table of all formulas, laws, values and must-remember facts with columns Formula or Fact | What each symbol means | When to use it (use Key fact | Explanation | Example if the topic has no formulas). Follow it with a \`### Summary: Memory hooks\` sub-heading and memory tricks or mnemonics. Use [[warn: ...]] for conditions where a formula fails.
 
 ## 4. Concept Diagram
 A visual flow or concept map inside a fenced block with the exact tag diagram.
@@ -848,13 +861,13 @@ A chart inside a fenced block with the exact tag graph, using REAL data from the
 ${notesPromptBlockSyntax().split('Graph block syntax (use the exact tag graph):')[1].split('Diagram block syntax')[0].trim()}
 
 ## 6. Worked Examples
-2 to 3 fully solved examples from easy to exam level. For each one, write the question, then **Step 1:**, **Step 2:** and so on, and **Final answer:**. Show the working, not only the answer. Include at least one numerical or application example where the topic allows it.
+2 to 3 fully solved examples from easy to exam level. Start each one with \`### Example N: <short title>\`, then write the question, **Step 1:**, **Step 2:** and so on, and **Final answer:**. Show the working, not only the answer. Underline the final result with ++...++ and use [[tip: ...]] for the exam shortcut. Include at least one numerical or application example where the topic allows it.
 
 ## 7. Common Pitfalls and Mistakes
-4 to 6 specific mistakes students make on this topic. Format each as a bullet: **Mistake:** ... **Fix:** ...
+4 to 6 specific mistakes students make on this topic. Give each one a \`### Pitfall: <short title>\` sub-heading followed by a bullet: \`- **Mistake:** ... **Fix:** ...\`. Wrap the warning in [[warn: ...]] and underline the fix with ++...++.
 
 ## 8. Important Questions with Answers
-5 to 7 high-probability exam questions with full answers. Mix short answers, reasoning and numerical questions. Format each as **Q1. ...** followed by **Answer:** ... and show steps for numerical questions.
+5 to 7 high-probability exam questions with full answers. Mix short answers, reasoning and numerical questions. Give each one a \`### Q1. <question>\` sub-heading followed by **Answer:** ... and show steps for numerical questions. Mark the key term with [[key: ...]] and add an exam tip with [[tip: ...]] where useful.
 
 ## 9. Quick Revision and Exam Trends
 ${
@@ -866,9 +879,10 @@ ${
 - PYQ analysis and shortcuts for the exam.
 - Time-saving tricks and mental-math strategies.`
 }
+- Use \`### Summary: Quick revision\` and \`### Exam tip: ...\` sub-headings in this section.
 - A final "Quick Revision Table" Markdown table with columns Topic | One-line revision | Must-remember point and at least 5 rows.
 
-Before you answer, check silently: all nine headings are present, at least two Markdown tables are included, the diagram block and graph block follow the exact syntax, there are at least two worked examples, four pitfalls, five questions with answers and six important topics.`;
+Before you answer, check silently: the \`#\` title and all nine \`##\` headings are present, sub-headings follow their section styles, semantic markers and ++underline++ are used correctly, at least two Markdown tables are included, the diagram block and graph block follow the exact syntax, there are at least two worked examples, four pitfalls, five questions with answers and six important topics.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,8 +1067,11 @@ function stripInlineMarkdown(text: string): string {
     String(text ?? '')
       .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\[\[(?:key|warn|example|tip|big|summary):\s*([\s\S]*?)\]\]/gi, '$1')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
+      .replace(/\+\+([^+]+)\+\+/g, '$1')
+      .replace(/\*([^*\s][^*]*?)\*/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
       .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''),
   );
@@ -1515,7 +1532,7 @@ function buildFallbackConcepts(content: string, ctx: NoteFillContext): string {
       (point) => !point.toLowerCase().includes(concept.term.toLowerCase().slice(0, 8)) && point.length > 40,
     );
     const tail = index === 0 && extra ? ` ${extra}` : '';
-    return `### ${concept.term}\n${concept.definition}${tail}`;
+    return `### Definition: ${concept.term}\n${concept.definition}${tail}`;
   });
   return `## Key Concepts\n\n${parts.join('\n\n')}`;
 }
@@ -1590,7 +1607,7 @@ function buildFallbackFacts(content: string, ctx: NoteFillContext): string {
   }
   const terms = concepts.slice(0, 4).map((item) => item.term);
   if (terms.length >= 2) {
-    lines.push('', `**Memory hook:** link ${terms[0]} to ${terms[1]}${terms[2] ? ` and ${terms[2]}` : ''} with a short story, then recall the rules in order.`);
+    lines.push('', '### Summary: Memory hooks', '', `**Memory hook:** link ${terms[0]} to ${terms[1]}${terms[2] ? ` and ${terms[2]}` : ''} with a short story, then recall the rules in order.`);
   }
   return lines.join('\n');
 }
@@ -1609,7 +1626,9 @@ function buildFallbackExamples(content: string, ctx: NoteFillContext): string {
     const [first, second] = numeric.labels;
     const [firstValue, secondValue] = numeric.values;
     parts.push(
-      `**Example 1:** The table lists ${first} = ${formatNumber(firstValue)}${unit} and ${second} = ${formatNumber(secondValue)}${unit}. Find the total of all listed values and the difference between the highest and the lowest value.`,
+      `### Example 1: Total and range from the table`,
+      '',
+      `**Question:** The table lists ${first} = ${formatNumber(firstValue)}${unit} and ${second} = ${formatNumber(secondValue)}${unit}. Find the total of all listed values and the difference between the highest and the lowest value.`,
       '',
       `**Step 1:** Add all listed values: ${numeric.values.map((value) => formatNumber(value)).join(' + ')} = ${formatNumber(total)}${unit}.`,
       '',
@@ -1627,7 +1646,9 @@ function buildFallbackExamples(content: string, ctx: NoteFillContext): string {
   const number = numeric ? 2 : 1;
 
   parts.push(
-    `**Example ${number}:** Define ${first.term} and state why it is important in ${topicLabel(ctx)}.`,
+    `### Example ${number}: Define ${first.term}`,
+    '',
+    `**Question:** Define ${first.term} and state why it is important in ${topicLabel(ctx)}.`,
     '',
     `**Step 1:** Write the meaning in one clear line: ${first.definition}`,
     '',
@@ -1637,7 +1658,9 @@ function buildFallbackExamples(content: string, ctx: NoteFillContext): string {
     '',
     `**Final answer:** ${first.term} means ${first.definition}`,
     '',
-    `**Example ${number + 1}:** Compare ${first.term} and ${second.term} and show one common mistake to avoid.`,
+    `### Example ${number + 1}: Compare ${first.term} and ${second.term}`,
+    '',
+    `**Question:** Compare ${first.term} and ${second.term} and show one common mistake to avoid.`,
     '',
     `**Step 1:** State the meaning of ${first.term}: ${sentenceTrim(first.definition, 140)}`,
     '',
@@ -1732,7 +1755,7 @@ function buildFallbackQuestions(content: string, ctx: NoteFillContext): string {
 
   return `## Important Questions with Answers\n\n${items
     .slice(0, 6)
-    .map((item, index) => `**Q${index + 1}. ${item.q}**\n\n**Answer:** ${item.a}`)
+    .map((item, index) => `### Q${index + 1}. ${item.q}\n\n**Answer:** ${item.a}`)
     .join('\n\n')}`;
 }
 
